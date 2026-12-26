@@ -28,6 +28,12 @@ Z80's HALT-gated NMI circuit. Use `--floppy FILE` to mount an ImageDisk
 to trace the monitor through Read Address.
 [Floppy notes](docs/floppy-81-180.md) · [Floppy initialization trace](docs/traces/81-302-floppy.csv)
 
+Use `--hard-disk FILE` to mount a raw Kaypro 10 Winchester image. The
+WD1002-HDO serves the monitor through the buffered task file at ports
+`$80–$87`. The Winchester notes include the raw geometry and a
+reproducible monitor run with a synthetic disk.
+[Winchester notes](docs/winchester-81-180.md) · [Winchester initialization trace](docs/traces/81-302-winchester.csv)
+
 ## CPU core
 
 The Z80A runs at 4 MHz on the Kaypro 10. The CPU library advances one clock
@@ -94,8 +100,8 @@ The pin tests exercise half-cycle edges, interrupts, and wait states separately.
 
 ## Machine roadmap
 
-1. Implement the keyboard, serial I/O, and Winchester interface. Verify
-   a CP/M boot with the corresponding images.
+1. Implement the keyboard and serial I/O. Verify a CP/M boot with the
+   corresponding disk images.
 2. Add the SDL3 frontend and verify native desktop builds on macOS, Windows,
    and Linux.
 

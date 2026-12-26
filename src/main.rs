@@ -9,10 +9,12 @@ use std::process::ExitCode;
 use kayproemu::floppy::FloppyDisk;
 use kayproemu::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
 use kayproemu::rom::RomImages;
+use kayproemu::winchester::WinchesterDisk;
 
-const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--t-states COUNT]\n\
+const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--hard-disk FILE] [--t-states COUNT]\n\
 Run a headless monitor boot trace. COUNT defaults to 2500000.\n\
 Floppy images may be ImageDisk (.imd) or raw 400 KiB Kaypro media.\n\
+Hard disk images are raw 10 MB Kaypro Winchester media.\n\
 Trace reset, initial memory transfers, and I/O through the first unmodeled I/O read.";
 const DEFAULT_T_STATES: u64 = 2_500_000;
 const TRACED_MEMORY_TRANSFERS: u64 = 16;
@@ -23,6 +25,7 @@ struct Options {
     boot_rom: PathBuf,
     character_rom: PathBuf,
     floppy: Option<PathBuf>,
+    hard_disk: Option<PathBuf>,
     edge_budget: u64,
 }
 
@@ -32,6 +35,7 @@ impl Options {
         let mut boot_rom = None;
         let mut character_rom = None;
         let mut floppy = None;
+        let mut hard_disk = None;
         let mut t_states = None;
         while let Some(option) = arguments.next() {
             let flag = option.to_string_lossy();
@@ -44,6 +48,9 @@ impl Options {
                 }
                 "--floppy" if floppy.is_none() => {
                     floppy = Some(PathBuf::from(option_value(&mut arguments, &flag)?));
+                }
+                "--hard-disk" if hard_disk.is_none() => {
+                    hard_disk = Some(PathBuf::from(option_value(&mut arguments, &flag)?));
                 }
                 "--t-states" if t_states.is_none() => {
                     let value = option_value(&mut arguments, &flag)?;
@@ -66,6 +73,7 @@ impl Options {
             character_rom: character_rom
                 .ok_or_else(|| argument_error("--character-rom is required"))?,
             floppy,
+            hard_disk,
             edge_budget,
         })
     }
@@ -94,6 +102,9 @@ fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     if let Some(path) = options.floppy {
         machine.insert_floppy(FloppyDisk::load(path)?);
     }
+    if let Some(path) = options.hard_disk {
+        machine.insert_hard_disk(WinchesterDisk::load(path)?);
+    }
     let mut output = BufWriter::new(io::stdout().lock());
     trace_boot(&mut machine, options.edge_budget, &mut output)?;
     output.flush()
@@ -118,6 +129,7 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
     let mut intrq_nmis = 0;
     let mut previous_poll = None;
     let mut repeated_polls = 0;
+    let mut winchester = WinchesterTrace::default();
     let mut nmi_asserted = false;
     let mut last_fetch = None;
     let mut stop = "time budget";
@@ -152,12 +164,33 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
         let Some(transfer) = transfer else { continue };
         match transfer.operation {
             BusOperation::IoRead | BusOperation::IoWrite => {
-                let poll = (transfer.operation == BusOperation::IoRead
-                    && transfer.device == BusDevice::Floppy
-                    && transfer.address & 3 == 0)
-                    .then_some((last_fetch, transfer.address as u8, transfer.data));
+                if transfer.device == BusDevice::Winchester && winchester.record(transfer) {
+                    previous_poll = None;
+                    continue;
+                }
+                let status_port = match transfer.device {
+                    BusDevice::Floppy => transfer.address & 3 == 0,
+                    BusDevice::Winchester => transfer.address & 7 == 7,
+                    _ => false,
+                };
+                // The Winchester READY loop alternates between two polling
+                // instructions. Keep only status changes within the loop.
+                let poll_pc = if transfer.device == BusDevice::Floppy {
+                    last_fetch
+                } else {
+                    None
+                };
+                let poll = (transfer.operation == BusOperation::IoRead && status_port).then_some((
+                    poll_pc,
+                    transfer.address as u8,
+                    transfer.data,
+                ));
                 if poll.is_some() && poll == previous_poll {
-                    repeated_polls += 1;
+                    if transfer.device == BusDevice::Winchester {
+                        winchester.repeated_polls += 1;
+                    } else {
+                        repeated_polls += 1;
+                    }
                     continue;
                 }
                 previous_poll = poll;
@@ -205,7 +238,39 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
         machine.floppy().status()
     )?;
     writeln!(output, "# repeated floppy status polls: {repeated_polls}")?;
+    if winchester.seen {
+        writeln!(
+            output,
+            "# Winchester data port: {} bytes read, {} bytes written, {} repeated status polls, final status={:02x}",
+            winchester.read_bytes,
+            winchester.written_bytes,
+            winchester.repeated_polls,
+            machine.winchester().status(),
+        )?;
+    }
     write_video_summary(output, machine)
+}
+
+/// Summarize buffered data transfers without logging any disk payload bytes.
+#[derive(Default)]
+struct WinchesterTrace {
+    seen: bool,
+    read_bytes: u64,
+    written_bytes: u64,
+    repeated_polls: u64,
+}
+
+impl WinchesterTrace {
+    /// Return true for the data port. It is counted in the footer only.
+    fn record(&mut self, transfer: BusTransfer) -> bool {
+        self.seen = true;
+        if transfer.address & 7 != 0 {
+            return false;
+        }
+        self.read_bytes += u64::from(transfer.operation == BusOperation::IoRead);
+        self.written_bytes += u64::from(transfer.operation == BusOperation::IoWrite);
+        true
+    }
 }
 
 /// Summarize the programmed geometry, completed SRAM writes, and ROM glyphs.
@@ -265,6 +330,7 @@ fn write_transfer(
         BusDevice::Crtc => "crtc",
         BusDevice::VideoRam => "video-ram",
         BusDevice::Floppy => "floppy",
+        BusDevice::Winchester => "winchester",
         BusDevice::UnmodeledIo => "unmodeled-io",
     };
     let floppy_data = transfer.device == BusDevice::Floppy && transfer.address & 3 == 3;
@@ -280,6 +346,7 @@ fn write_transfer(
         BusDevice::SystemPort => true,
         // Sector and format-stream bytes can contain user data.
         BusDevice::Floppy => !floppy_data,
+        BusDevice::Winchester => true,
         BusDevice::VideoRam => false,
         _ => transfer.operation == BusOperation::IoRead,
     };

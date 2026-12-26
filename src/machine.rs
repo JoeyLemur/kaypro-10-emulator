@@ -4,10 +4,12 @@ use crate::cpu::{CpuInputs, CpuOutputs, Z80a};
 use crate::floppy::{FloppyDisk, Wd1793};
 use crate::rom::{ROM_SIZE, RomImages};
 use crate::video::Video;
+use crate::winchester::{Wd1002, WinchesterDisk};
 
 const RAM_SIZE: usize = 65_536;
 const HIGH_RAM_START: u16 = 0x8000;
 const BANK_BIT: u8 = 0x80;
+const WINCHESTER_RESET_BIT: u8 = 0x02;
 const PRINTER_STATUS_BIT: u8 = 0x40;
 const OPEN_BUS: u8 = 0xff;
 const RESET_EDGES: u8 = 6; // The Z80 requires at least three full clocks.
@@ -69,6 +71,8 @@ pub enum BusDevice {
     VideoRam,
     /// The four WD1793 registers at U74.
     Floppy,
+    /// The WD1002-HDO task file and data port on the J9 adapter.
+    Winchester,
     /// A port without a device model. Reads return `0xff`.
     UnmodeledIo,
 }
@@ -96,14 +100,15 @@ struct VideoCycle {
     read_data: u8,
 }
 
-/// A Kaypro 10 with memory, video, and floppy control wired to the CPU.
+/// A Kaypro 10 with memory, video, and disk controllers wired to the CPU.
 pub struct Kaypro10 {
     cpu: Z80a,
     monitor_rom: [u8; ROM_SIZE],
     video: Video,
     video_cycle: Option<VideoCycle>,
     floppy: Wd1793,
-    floppy_read_data: u8,
+    winchester: Wd1002,
+    disk_read_data: u8,
     ram: Box<[u8]>,
     system_latch: u8,
     reset_edges: u8,
@@ -120,7 +125,8 @@ impl Kaypro10 {
             video: Video::new(roms.character),
             video_cycle: None,
             floppy: Wd1793::new(),
-            floppy_read_data: OPEN_BUS,
+            winchester: Wd1002::new(),
+            disk_read_data: OPEN_BUS,
             ram: vec![0; RAM_SIZE].into_boxed_slice(),
             system_latch: OPEN_BUS,
             reset_edges: RESET_EDGES,
@@ -137,7 +143,8 @@ impl Kaypro10 {
         self.video.reset();
         self.video_cycle = None;
         self.floppy.reset();
-        self.floppy_read_data = OPEN_BUS;
+        self.winchester.set_reset(true, self.edges);
+        self.disk_read_data = OPEN_BUS;
         // /RST clears U6, disabling the U11 outputs. R17 pulls BANK high
         // until the first system-port write enables U11 again.
         self.system_latch = OPEN_BUS;
@@ -186,7 +193,7 @@ impl Kaypro10 {
         &self.video
     }
 
-    /// Mount a raw floppy image and return the previous image with its writes.
+    /// Mount a floppy image and return the previous image with its writes.
     pub fn insert_floppy(&mut self, disk: FloppyDisk) -> Option<FloppyDisk> {
         self.floppy.insert_disk(disk)
     }
@@ -195,6 +202,17 @@ impl Kaypro10 {
     #[must_use]
     pub fn floppy(&self) -> &Wd1793 {
         &self.floppy
+    }
+
+    /// Mount a Winchester image and return the previous image with its writes.
+    pub fn insert_hard_disk(&mut self, disk: WinchesterDisk) -> Option<WinchesterDisk> {
+        self.winchester.insert_disk(disk)
+    }
+
+    /// Inspect the Winchester controller and mounted disk.
+    #[must_use]
+    pub fn winchester(&self) -> &Wd1002 {
+        &self.winchester
     }
 
     /// Return the asserted state of the Z80's active-low floppy NMI input.
@@ -225,6 +243,7 @@ impl Kaypro10 {
         if self.edges.is_multiple_of(8) {
             self.floppy.tick();
         }
+        self.winchester.tick(self.edges);
         let before = self.cpu.outputs();
         let previous = BusOperation::from_pins(before);
         let (video_data, wait) = self.clock_video_bus(before);
@@ -237,7 +256,11 @@ impl Kaypro10 {
                 // An unconnected printer input is high in this board model.
                 self.system_latch | PRINTER_STATUS_BIT
             }
-            Some(BusOperation::IoRead) if is_floppy_port(before.address) => self.floppy_read_data,
+            Some(BusOperation::IoRead)
+                if is_floppy_port(before.address) || is_winchester_port(before.address) =>
+            {
+                self.disk_read_data
+            }
             Some(BusOperation::IoRead) => video_data,
             _ => OPEN_BUS,
         };
@@ -264,10 +287,16 @@ impl Kaypro10 {
             // U6 enables U11 when the first system-port write opens the latch.
             self.system_latch = after.data;
             self.floppy.set_latch(after.data);
-        } else if current == Some(BusOperation::IoRead) && is_floppy_port(after.address) {
-            // The falling /RE edge acknowledges the request once. Keep the
-            // byte stable through the rest of the CPU read strobe.
-            self.floppy_read_data = self.floppy.read_register(after.address);
+            // Adapter U1 inverts U11 D1 to the WD1002-HDO's active-low MR.
+            self.winchester
+                .set_reset(after.data & WINCHESTER_RESET_BIT != 0, self.edges);
+        } else if current == Some(BusOperation::IoRead) {
+            // Sample disk registers once and hold the byte through the strobe.
+            if is_floppy_port(after.address) {
+                self.disk_read_data = self.floppy.read_register(after.address);
+            } else if is_winchester_port(after.address) {
+                self.disk_read_data = self.winchester.read_register(after.address, self.edges);
+            }
         }
 
         let operation = previous?;
@@ -276,6 +305,9 @@ impl Kaypro10 {
             self.ram[usize::from(before.address)] = before.data;
         } else if operation == BusOperation::IoWrite && device == BusDevice::Floppy {
             self.floppy.write_register(before.address, before.data);
+        } else if operation == BusOperation::IoWrite && device == BusDevice::Winchester {
+            self.winchester
+                .write_register(before.address, before.data, self.edges);
         }
         let data = match operation {
             BusOperation::MemoryWrite | BusOperation::IoWrite => before.data,
@@ -323,6 +355,9 @@ impl Kaypro10 {
             BusOperation::IoRead | BusOperation::IoWrite if is_floppy_port(address) => {
                 BusDevice::Floppy
             }
+            BusOperation::IoRead | BusOperation::IoWrite if is_winchester_port(address) => {
+                BusDevice::Winchester
+            }
             BusOperation::IoRead | BusOperation::IoWrite if is_video_port(address) => {
                 if address & 2 != 0 {
                     BusDevice::VideoRam
@@ -345,6 +380,11 @@ fn is_system_port(address: u16) -> bool {
 /// U12 selects U74 with A7 low and A4–A2 equal to 100.
 fn is_floppy_port(address: u16) -> bool {
     address & 0x009c == 0x0010
+}
+
+/// The adapter's Y0 output selects the task file for A7 high and A6–A3 low.
+fn is_winchester_port(address: u16) -> bool {
+    address & 0x00f8 == 0x0080
 }
 
 /// U19 drives VIDCS for A7 low and A4–A2 high.

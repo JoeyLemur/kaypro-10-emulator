@@ -8,3 +8,4 @@ pub mod floppy;
 pub mod machine;
 pub mod rom;
 pub mod video;
+pub mod winchester;

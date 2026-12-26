@@ -268,3 +268,60 @@ fn floppy_requests_only_vector_a_halted_cpu_and_acknowledge_on_aliased_reads() {
     assert_eq!(machine.read_memory(0x8009), 0x42);
     assert!(!machine.floppy().intrq() && !machine.floppy().drq());
 }
+
+#[test]
+fn winchester_ports_follow_the_adapter_decode_and_transfer_a_sector_by_pio() {
+    use kayproemu::winchester::{IMAGE_BYTES, WinchesterDisk};
+
+    let program = [
+        0x31, 0x00, 0x90, 0xfb, // LD SP,9000h; EI. The adapter leaves INTRQ disconnected.
+        0xdb, 0x87, 0x32, 0x00, 0x80, // Status while the system latch holds reset.
+        0x3e, 0xfd, 0xd3, 0x34, // Release reset through a system-port alias.
+        0xdb, 0x87, 0xe6, 0x80, 0x20, 0xfa, // Poll BUSY through diagnostics.
+        0x3e, 0xa8, 0xd3, 0x86, // Select the disk, head zero, 512 bytes.
+        0xdb, 0x8f, 0x32, 0x01, 0x80, // A3 must prevent task-file selection.
+        0x3e, 0x20, 0xd3, 0x87, // Read CHS 0/0/0.
+        0xdb, 0x87, 0xe6, 0x80, 0x20, 0xfa, // Poll BUSY until the buffer is full.
+        0x21, 0x00, 0x81, 0x01, 0x80, 0x00, // LD HL,8100h; LD BC,0080h.
+        0xed, 0xb2, 0xed, 0xb2, // INIR twice to drain the 512-byte buffer.
+        0xdb, 0x87, 0x32, 0x02, 0x80, // Save the final status.
+        0x3e, 0x42, 0x32, 0x03, 0x80, // Mark completion.
+        0x76, // HALT.
+    ];
+    let mut monitor = [0; ROM_SIZE];
+    monitor[..program.len()].copy_from_slice(&program);
+    let mut machine = Kaypro10::new(RomImages::new(monitor, [0; ROM_SIZE]));
+    let payload: Vec<_> = (0..512).map(|index| (index ^ (index >> 8)) as u8).collect();
+    let mut image = vec![0; IMAGE_BYTES];
+    image[..payload.len()].copy_from_slice(&payload);
+    machine.insert_hard_disk(WinchesterDisk::from_bytes(image).unwrap());
+    let mut data_reads = 0;
+
+    for _ in 0..8_050_000 {
+        let Some(transfer) = machine.tick() else {
+            continue;
+        };
+        if transfer.device == BusDevice::Winchester {
+            assert_eq!(transfer.wait_states, 0);
+            if transfer.operation == BusOperation::IoRead && transfer.address as u8 == 0x80 {
+                data_reads += 1;
+            }
+        }
+        if transfer.operation == BusOperation::MemoryWrite && transfer.address == 0x8003 {
+            break;
+        }
+        if transfer.operation == BusOperation::OpcodeFetch {
+            assert!(!matches!(transfer.address, 0x0038 | 0x0066));
+        }
+    }
+
+    assert_eq!(machine.read_memory(0x8000), 0x80);
+    assert_eq!(machine.read_memory(0x8001), 0xff);
+    assert_eq!(machine.read_memory(0x8002), 0x50);
+    assert_eq!(machine.read_memory(0x8003), 0x42);
+    assert_eq!(data_reads, 512);
+    let ram: Vec<_> = (0x8100..0x8300)
+        .map(|address| machine.read_memory(address))
+        .collect();
+    assert_eq!(ram, payload);
+}

@@ -92,5 +92,6 @@ completes a 512-byte Read Sector from RAM-resident code, with status
 `$00` at edge 44,472,954. Encoding the same image as an IMD with the same
 sector order reproduces both traces byte-for-byte. With no image, the
 first Restore follows the same sequence. The drive emits no index pulse,
-so the monitor times out its index poll and reaches the first unmodeled
-I/O read at port `$87` and edge 45,593,972.
+so the monitor times out its index poll and reads Winchester status at
+port `$87` and edge 45,593,972.
+[Winchester initialization trace](winchester-81-180.md#monitor-boot-verification)
