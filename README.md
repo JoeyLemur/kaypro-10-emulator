@@ -43,6 +43,8 @@ to schedule subsequent bytes at a particular T-state after reset.
 The Kaypro 10 CP/M 2.2H System Load disk boots from `disks/k10hload.td0`.
 The [CP/M boot procedure](docs/cpm-boot.md) shows how to reload a scratch
 Winchester and reach `A0>` using `--screen`.
+Use the [diagnostic floppy procedure](docs/diagnostics.md) to mount
+`k10hdiag.img` as C: after the Winchester boots.
 
 ## CPU core
 

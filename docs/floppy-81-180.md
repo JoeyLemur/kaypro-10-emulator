@@ -30,7 +30,10 @@ applies the interrupt gate as a digital level.
 
 ## Supported disk images
 
-Mount an image with `--floppy FILE`.
+Mount an image with `--floppy FILE`. By default it is inserted at reset.
+Use `--floppy-at COUNT` to insert it at the specified T-state, for example
+to access a data diskette after a Winchester boot.
+[Diagnostic floppy example](diagnostics.md)
 
 | Format | Layout |
 | --- | --- |

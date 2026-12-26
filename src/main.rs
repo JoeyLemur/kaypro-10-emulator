@@ -14,9 +14,9 @@ use kayproemu::serial::SerialPort;
 use kayproemu::video::Video;
 use kayproemu::winchester::WinchesterDisk;
 
-const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen]\n\
+const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen]\n\
 Run a headless boot. --t-states defaults to 2500000.\n\
-Floppy images may be TeleDisk (.td0), ImageDisk (.imd), or raw 400 KiB Kaypro media.\n\
+Floppy images may be TeleDisk (.td0), ImageDisk (.imd), or raw 400 KiB Kaypro media. --floppy-at sets the insertion T-state (default 0).\n\
 Hard disk images are raw 10 MB Kaypro Winchester media. --save-hard-disk exports the mounted payloads to a new file.\n\
 Repeat --keyboard-byte to queue keyboard bytes in hexadecimal. --keyboard-at sets the T-state for subsequent bytes (default 0).\n\
 Use --screen to print the final video text display after the full budget.\n\
@@ -31,11 +31,41 @@ struct KeyboardInput {
     byte: u8,
 }
 
+/// Floppy insertion and keyboard input scheduled relative to reset.
+struct BootInput<'a> {
+    floppy: Option<FloppyDisk>,
+    floppy_edge: u64,
+    keyboard: &'a [KeyboardInput],
+}
+
+impl BootInput<'_> {
+    /// Apply due events before advancing the board by one edge.
+    fn tick(&mut self, machine: &mut Kaypro10) -> Option<BusTransfer> {
+        let edge = machine.elapsed_edges();
+        if edge == self.floppy_edge
+            && let Some(disk) = self.floppy.take()
+        {
+            machine.insert_floppy(disk);
+        }
+        while let Some((input, rest)) = self.keyboard.split_first() {
+            if input.edge > edge {
+                break;
+            }
+            machine
+                .serial_mut()
+                .queue_receive(SerialPort::Keyboard, input.byte);
+            self.keyboard = rest;
+        }
+        machine.tick()
+    }
+}
+
 /// Paths to firmware selected for this run and the trace time limit.
 struct Options {
     boot_rom: PathBuf,
     character_rom: PathBuf,
     floppy: Option<PathBuf>,
+    floppy_edge: u64,
     hard_disk: Option<PathBuf>,
     save_hard_disk: Option<PathBuf>,
     keyboard: Vec<KeyboardInput>,
@@ -49,6 +79,7 @@ impl Options {
         let mut boot_rom = None;
         let mut character_rom = None;
         let mut floppy = None;
+        let mut floppy_edge = None;
         let mut hard_disk = None;
         let mut save_hard_disk = None;
         let mut keyboard = Vec::new();
@@ -67,6 +98,9 @@ impl Options {
                 "--floppy" if floppy.is_none() => {
                     floppy = Some(PathBuf::from(option_value(&mut arguments, &flag)?));
                 }
+                "--floppy-at" if floppy_edge.is_none() => {
+                    floppy_edge = Some(option_edge(&mut arguments, &flag)?);
+                }
                 "--hard-disk" if hard_disk.is_none() => {
                     hard_disk = Some(PathBuf::from(option_value(&mut arguments, &flag)?));
                 }
@@ -74,14 +108,7 @@ impl Options {
                     save_hard_disk = Some(PathBuf::from(option_value(&mut arguments, &flag)?));
                 }
                 "--keyboard-at" => {
-                    let value = option_value(&mut arguments, &flag)?;
-                    keyboard_edge = value
-                        .to_str()
-                        .and_then(|value| value.parse::<u64>().ok())
-                        .and_then(|count| count.checked_mul(2))
-                        .ok_or_else(|| {
-                            argument_error("--keyboard-at needs a valid T-state count")
-                        })?;
+                    keyboard_edge = option_edge(&mut arguments, &flag)?;
                 }
                 "--keyboard-byte" => {
                     let value = option_value(&mut arguments, &flag)?;
@@ -112,6 +139,9 @@ impl Options {
         if save_hard_disk.is_some() && hard_disk.is_none() {
             return Err(argument_error("--save-hard-disk needs --hard-disk"));
         }
+        if floppy_edge.is_some() && floppy.is_none() {
+            return Err(argument_error("--floppy-at needs --floppy"));
+        }
         // Keep the order of bytes scheduled for the same edge.
         keyboard.sort_by_key(|input| input.edge);
         let edge_budget = t_states
@@ -123,6 +153,7 @@ impl Options {
             character_rom: character_rom
                 .ok_or_else(|| argument_error("--character-rom is required"))?,
             floppy,
+            floppy_edge: floppy_edge.unwrap_or(0),
             hard_disk,
             save_hard_disk,
             keyboard,
@@ -142,6 +173,15 @@ fn option_value(
         .ok_or_else(|| argument_error(format!("{flag} needs a value")))
 }
 
+/// Convert an event's T-state count to a clock edge, allowing reset at zero.
+fn option_edge(arguments: &mut impl Iterator<Item = OsString>, flag: &str) -> io::Result<u64> {
+    option_value(arguments, flag)?
+        .to_str()
+        .and_then(|value| value.parse::<u64>().ok())
+        .and_then(|count| count.checked_mul(2))
+        .ok_or_else(|| argument_error(format!("{flag} needs a valid T-state count")))
+}
+
 /// Include the command syntax with errors in its arguments.
 fn argument_error(message: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{message}\n{USAGE}"))
@@ -152,26 +192,22 @@ fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     let options = Options::parse(arguments)?;
     let roms = RomImages::load(options.boot_rom, options.character_rom)?;
     let mut machine = Kaypro10::new(roms);
-    if let Some(path) = options.floppy {
-        machine.insert_floppy(FloppyDisk::load(path)?);
-    }
+    let mut input = BootInput {
+        floppy: options.floppy.map(FloppyDisk::load).transpose()?,
+        floppy_edge: options.floppy_edge,
+        keyboard: &options.keyboard,
+    };
     if let Some(path) = options.hard_disk {
         machine.insert_hard_disk(WinchesterDisk::load(path)?);
     }
     let mut output = BufWriter::new(io::stdout().lock());
     if options.screen {
-        let mut keyboard = options.keyboard.as_slice();
         for _ in 0..options.edge_budget {
-            tick_with_keyboard(&mut machine, &mut keyboard);
+            input.tick(&mut machine);
         }
         write_screen(&mut output, machine.video())?;
     } else {
-        trace_boot(
-            &mut machine,
-            options.edge_budget,
-            &options.keyboard,
-            &mut output,
-        )?;
+        trace_boot(&mut machine, options.edge_budget, &mut input, &mut output)?;
     }
     output.flush()?;
     if let Some(path) = options.save_hard_disk {
@@ -183,23 +219,6 @@ fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
             })?;
     }
     Ok(())
-}
-
-/// Deliver due keyboard input before advancing the board by one edge.
-fn tick_with_keyboard(
-    machine: &mut Kaypro10,
-    keyboard: &mut &[KeyboardInput],
-) -> Option<BusTransfer> {
-    while let Some((input, rest)) = keyboard.split_first() {
-        if input.edge > machine.elapsed_edges() {
-            break;
-        }
-        machine
-            .serial_mut()
-            .queue_receive(SerialPort::Keyboard, input.byte);
-        *keyboard = rest;
-    }
-    machine.tick()
 }
 
 /// Print the visible text cells, with a placeholder for custom glyphs.
@@ -231,7 +250,7 @@ fn write_screen(mut output: impl Write, video: &Video) -> io::Result<()> {
 fn trace_boot(
     machine: &mut Kaypro10,
     edge_budget: u64,
-    mut keyboard: &[KeyboardInput],
+    input: &mut BootInput<'_>,
     mut output: impl Write,
 ) -> io::Result<()> {
     writeln!(output, "# Kaypro 10 81-180, 4 MHz, clock edges from reset")?;
@@ -260,7 +279,7 @@ fn trace_boot(
 
     for _ in 0..edge_budget {
         let in_reset = machine.reset_active();
-        let transfer = tick_with_keyboard(machine, &mut keyboard);
+        let transfer = input.tick(machine);
         if in_reset && !machine.reset_active() {
             writeln!(
                 output,
@@ -555,5 +574,44 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kayproemu::floppy::IMAGE_BYTES;
+    use kayproemu::rom::ROM_SIZE;
+
+    #[test]
+    fn schedules_floppy_insertion_in_t_states() {
+        let options = Options::parse(
+            [
+                "--boot-rom",
+                "monitor",
+                "--character-rom",
+                "glyphs",
+                "--floppy",
+                "disk",
+                "--floppy-at",
+                "4",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        )
+        .unwrap();
+        let mut machine = Kaypro10::new(RomImages::new([0; ROM_SIZE], [0; ROM_SIZE]));
+        let mut input = BootInput {
+            floppy: Some(FloppyDisk::from_bytes(vec![0; IMAGE_BYTES]).unwrap()),
+            floppy_edge: options.floppy_edge,
+            keyboard: &[],
+        };
+        for _ in 0..8 {
+            input.tick(&mut machine);
+            assert!(machine.floppy().disk().is_none());
+        }
+        input.tick(&mut machine);
+        assert!(machine.floppy().disk().is_some());
+        assert!(input.floppy.is_none());
     }
 }
