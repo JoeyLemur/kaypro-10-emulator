@@ -9,12 +9,14 @@ use std::process::ExitCode;
 use kayproemu::floppy::FloppyDisk;
 use kayproemu::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
 use kayproemu::rom::RomImages;
+use kayproemu::serial::SerialPort;
 use kayproemu::winchester::WinchesterDisk;
 
-const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--hard-disk FILE] [--t-states COUNT]\n\
+const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--hard-disk FILE] [--keyboard-byte HEX] [--t-states COUNT]\n\
 Run a headless monitor boot trace. COUNT defaults to 2500000.\n\
 Floppy images may be ImageDisk (.imd) or raw 400 KiB Kaypro media.\n\
 Hard disk images are raw 10 MB Kaypro Winchester media.\n\
+Repeat --keyboard-byte to queue keyboard bytes in hexadecimal.\n\
 Trace reset, initial memory transfers, and I/O through the first unmodeled I/O read.";
 const DEFAULT_T_STATES: u64 = 2_500_000;
 const TRACED_MEMORY_TRANSFERS: u64 = 16;
@@ -26,6 +28,7 @@ struct Options {
     character_rom: PathBuf,
     floppy: Option<PathBuf>,
     hard_disk: Option<PathBuf>,
+    keyboard: Vec<u8>,
     edge_budget: u64,
 }
 
@@ -36,6 +39,7 @@ impl Options {
         let mut character_rom = None;
         let mut floppy = None;
         let mut hard_disk = None;
+        let mut keyboard = Vec::new();
         let mut t_states = None;
         while let Some(option) = arguments.next() {
             let flag = option.to_string_lossy();
@@ -51,6 +55,16 @@ impl Options {
                 }
                 "--hard-disk" if hard_disk.is_none() => {
                     hard_disk = Some(PathBuf::from(option_value(&mut arguments, &flag)?));
+                }
+                "--keyboard-byte" => {
+                    let value = option_value(&mut arguments, &flag)?;
+                    let byte = value
+                        .to_str()
+                        .and_then(|value| u8::from_str_radix(value, 16).ok())
+                        .ok_or_else(|| {
+                            argument_error("--keyboard-byte needs a hexadecimal byte")
+                        })?;
+                    keyboard.push(byte);
                 }
                 "--t-states" if t_states.is_none() => {
                     let value = option_value(&mut arguments, &flag)?;
@@ -74,6 +88,7 @@ impl Options {
                 .ok_or_else(|| argument_error("--character-rom is required"))?,
             floppy,
             hard_disk,
+            keyboard,
             edge_budget,
         })
     }
@@ -105,6 +120,11 @@ fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     if let Some(path) = options.hard_disk {
         machine.insert_hard_disk(WinchesterDisk::load(path)?);
     }
+    for byte in options.keyboard {
+        machine
+            .serial_mut()
+            .queue_receive(SerialPort::Keyboard, byte);
+    }
     let mut output = BufWriter::new(io::stdout().lock());
     trace_boot(&mut machine, options.edge_budget, &mut output)?;
     output.flush()
@@ -131,6 +151,8 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
     let mut repeated_polls = 0;
     let mut winchester = WinchesterTrace::default();
     let mut nmi_asserted = false;
+    let mut keyboard_received = 0;
+    let mut keyboard_transmitted = 0;
     let mut last_fetch = None;
     let mut stop = "time budget";
 
@@ -161,6 +183,18 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
             write_context(&mut output, last_fetch, machine.monitor_rom_selected(), 0)?;
         }
         nmi_asserted = nmi;
+        let received = machine.serial().received(SerialPort::Keyboard);
+        if received != keyboard_received {
+            keyboard_received = received;
+            write!(output, "{},keyboard-rx,,,sio1,", machine.elapsed_edges())?;
+            write_context(&mut output, last_fetch, machine.monitor_rom_selected(), 0)?;
+        }
+        let transmitted = machine.serial().transmitted(SerialPort::Keyboard);
+        if transmitted != keyboard_transmitted {
+            keyboard_transmitted = transmitted;
+            write!(output, "{},keyboard-tx,,,sio1,", machine.elapsed_edges())?;
+            write_context(&mut output, last_fetch, machine.monitor_rom_selected(), 0)?;
+        }
         let Some(transfer) = transfer else { continue };
         match transfer.operation {
             BusOperation::IoRead | BusOperation::IoWrite => {
@@ -248,7 +282,34 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
             machine.winchester().status(),
         )?;
     }
+    write_serial_summary(&mut output, machine)?;
     write_video_summary(output, machine)
+}
+
+/// Display the keyboard and printer settings established by the monitor.
+fn write_serial_summary(mut output: impl Write, machine: &Kaypro10) -> io::Result<()> {
+    let serial = machine.serial();
+    for (port, name) in [
+        (SerialPort::Keyboard, "keyboard"),
+        (SerialPort::Printer, "printer"),
+    ] {
+        let [wr1, wr3, wr4, wr5] =
+            [1, 3, 4, 5].map(|r| serial.write_register_value(port, r).unwrap());
+        if let Some(baud) = serial.baud(port) {
+            writeln!(
+                output,
+                "# SIO {name}: WR1={wr1:02x} WR3={wr3:02x} WR4={wr4:02x} WR5={wr5:02x}, {baud:.3} baud, RX frames={}, TX frames={}",
+                serial.received(port),
+                serial.transmitted(port),
+            )?;
+        } else {
+            writeln!(
+                output,
+                "# SIO {name}: WR1={wr1:02x} WR3={wr3:02x} WR4={wr4:02x} WR5={wr5:02x}, baud latch unset",
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Summarize buffered data transfers without logging any disk payload bytes.
@@ -331,10 +392,14 @@ fn write_transfer(
         BusDevice::VideoRam => "video-ram",
         BusDevice::Floppy => "floppy",
         BusDevice::Winchester => "winchester",
+        BusDevice::Serial if transfer.address & 8 == 0 => "sio1",
+        BusDevice::Serial => "sio2",
+        BusDevice::SerialBaud => "serial-baud",
         BusDevice::UnmodeledIo => "unmodeled-io",
     };
     let floppy_data = transfer.device == BusDevice::Floppy && transfer.address & 3 == 3;
-    let address = if floppy_data {
+    let serial_data = transfer.device == BusDevice::Serial && transfer.address & 2 == 0;
+    let address = if floppy_data || serial_data {
         // OUT (n),A also places the payload on the upper address lines.
         transfer.address & 0xff
     } else {
@@ -347,6 +412,8 @@ fn write_transfer(
         // Sector and format-stream bytes can contain user data.
         BusDevice::Floppy => !floppy_data,
         BusDevice::Winchester => true,
+        BusDevice::Serial => !serial_data,
+        BusDevice::SerialBaud => true,
         BusDevice::VideoRam => false,
         _ => transfer.operation == BusOperation::IoRead,
     };

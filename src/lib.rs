@@ -7,5 +7,6 @@ pub mod cpu;
 pub mod floppy;
 pub mod machine;
 pub mod rom;
+pub mod serial;
 pub mod video;
 pub mod winchester;

@@ -325,3 +325,58 @@ fn winchester_ports_follow_the_adapter_decode_and_transfer_a_sector_by_pio() {
         .collect();
     assert_eq!(ram, payload);
 }
+
+#[test]
+fn keyboard_sio_vectors_through_im2_and_accepts_another_byte_after_reti() {
+    use kayproemu::serial::SerialPort;
+
+    let program = [
+        0x31, 0x00, 0x90, // LD SP,9000h
+        0x3e, 0x80, 0xed, 0x47, // LD I,80h
+        0x21, 0x70, 0x01, 0x22, 0x44, 0x80, // IM 2 vector at 8044h points to 0170h.
+        0x3e, 0x18, 0xd3, 0x27, // Reset channel B through an address mirror.
+        0x3e, 0x04, 0xd3, 0x27, 0x3e, 0x44, 0xd3, 0x27, // WR4, async x16 8N1 timing.
+        0x3e, 0x03, 0xd3, 0x27, 0x3e, 0xc1, 0xd3, 0x27, // WR3, 8-bit receive.
+        0x3e, 0x02, 0xd3, 0x27, 0x3e, 0x40, 0xd3, 0x27, // WR2, vector base 40h.
+        0x3e, 0x01, 0xd3, 0x27, 0x3e, 0x14, 0xd3, 0x27, // WR1, vectored RX interrupt.
+        0x21, 0x00, 0x81, // Transfer two received bytes to 8100h and 8101h.
+        0xed, 0x5e, 0xfb, 0x76, 0x18, 0xfd, // IM 2; EI; HALT; JR to HALT.
+    ];
+    let isr = [
+        0xdb, 0x65, // IN A,(65h), keyboard data port through a mirror.
+        0x77, 0x23, // LD (HL),A; INC HL.
+        0xfb, 0xed, 0x4d, // EI; RETI releases the in-service source.
+    ];
+    let mut monitor = [0; ROM_SIZE];
+    monitor[..program.len()].copy_from_slice(&program);
+    monitor[0x170..0x170 + isr.len()].copy_from_slice(&isr);
+    let mut machine = Kaypro10::new(RomImages::new(monitor, [0; ROM_SIZE]));
+    for data in [0x61, 0xa2] {
+        machine
+            .serial_mut()
+            .queue_receive(SerialPort::Keyboard, data);
+    }
+
+    let mut vector_fetches = 0;
+    let mut data_reads = Vec::new();
+    for _ in 0..540_000 {
+        let Some(transfer) = machine.tick() else {
+            continue;
+        };
+        if transfer.device == BusDevice::Serial {
+            assert_eq!(transfer.wait_states, 0);
+        }
+        if transfer.operation == BusOperation::OpcodeFetch && transfer.address == 0x0170 {
+            vector_fetches += 1;
+        }
+        if transfer.operation == BusOperation::IoRead && transfer.device == BusDevice::Serial {
+            data_reads.push((transfer.address as u8, transfer.data));
+        }
+    }
+
+    assert_eq!(vector_fetches, 2);
+    assert_eq!(data_reads, [(0x65, 0x61), (0x65, 0xa2)]);
+    assert_eq!(machine.read_memory(0x8100), 0x61);
+    assert_eq!(machine.read_memory(0x8101), 0xa2);
+    assert!(!machine.serial().irq());
+}

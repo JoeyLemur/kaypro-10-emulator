@@ -1,0 +1,109 @@
+# Kaypro 10 81-180 serial I/O
+
+The serial wiring follows drawing 81-181 sheets 2A and 2E in
+`reference/Kaypro_Schematics.pdf` (PDF pages 4 and 8). The September
+1985 Kaypro Technical Manual covers the keyboard cable in section 13
+and the I/O ports in section 16. The local Z80A CPU specifications
+describe the processor's Mode 2 acknowledge cycle. The SIO register
+behavior follows the Serial Input/Output chapter of Zilog's Z80 CPU
+Peripherals manual.
+[Kaypro schematics](https://retrocmp.de/kaypro/1982_Kaypro_10_83_Schematics_NLS.pdf) · [Kaypro Technical Manual](https://bitsavers.trailing-edge.com/pdf/kaypro/1484-F_Kaypro_Technical_Manual_Sep85.pdf) · [Zilog Z80 CPU Peripherals](https://www.z80.info/zip/um0081.pdf#page=245)
+
+## Board decode and clocks
+
+| Circuit | Base ports | Clock or connector |
+| --- | --- | --- |
+| U23 SIO1 A | `$04` data, `$06` control | J3 modem, U16 BAUDA |
+| U23 SIO1 B | `$05` data, `$07` control | J5 TTL keyboard, fixed U53/U59 clock |
+| U27 SIO2 A | `$0C` data, `$0E` control | J4 serial printer, U16 BAUDB |
+| U27 SIO2 B | `$0D` data, `$0F` control | Expansion pads, external clock at E8 |
+| U16 WD1943/COM8116 | `$00–$03` BAUDA, `$08–$0B` BAUDB | Write-only rate latches use D3–D0 and a 5.0688 MHz crystal |
+
+U19 decodes A7 and A4–A2, so each block also appears at offsets
+`$20`, `$40`, and `$60`. On the 81-180, A0 selects channel A or B on both
+chips, and A1 selects data or control. Serial I/O adds zero external
+CPU wait states. U27 has priority over U23 on the interrupt daisy chain.
+Within each controller, channel A precedes B, and receive precedes
+transmit and external/status. The board drives `/INT`, supplies the
+SIO vector for an `/M1` and `/IORQ` acknowledge, and passes RETI opcode
+fetches to the daisy chain.
+[Kaypro 10 Theory of Operation, I/O and baud clocks](https://retrocmp.de/kaypro/1984_Kaypro_10_Theory-of-Operation_OCR.pdf#page=9) · [Zilog SIO interrupt priorities and vectors](https://www.z80.info/zip/um0081.pdf#page=248)
+
+J5 pin 2 carries keyboard-to-computer data and pin 4 carries the reverse
+direction. U23 B's active-low CTS and DCD inputs are tied low. U53 divides
+1 MHz by 13, and U59 divides that output by 16. The resulting
+4,807.692 Hz SIO clock and WR4's ×16 setting give 300.481 baud.
+The keyboard uses eight data bits, no parity, and one stop bit. One
+character takes 266,240 CPU edges in the frame timing model.
+[Kaypro 10 Theory of Operation, keyboard clock](https://retrocmp.de/kaypro/1984_Kaypro_10_Theory-of-Operation_OCR.pdf#page=3)
+
+## Serial model and host input
+
+The two SIOs model asynchronous WR0–WR7 programming, RR0–RR2, a three-byte
+receive FIFO, a transmit holding register, and a separate transmit shift
+register. The board tracks receive, transmit, and modem-status interrupt
+requests, including the WR1 status-vector option and in-service priority.
+Host endpoints exchange bytes at emulated frame boundaries. Keyboard
+input uses fixed 8N1 framing and samples it with the guest's SIO divisor.
+Other endpoints accept bytes using the programmed asynchronous format.
+Synchronous protocols, hardware DMA and WAIT/READY, and the keyboard's
+internal key scanning and sound are outside the byte-level model.
+
+Frontend code can queue input with
+`machine.serial_mut().queue_receive(SerialPort::Keyboard, byte)` and collect
+completed output with `take_transmitted`. The CLI accepts repeatable
+`--keyboard-byte HEX` options. Queued input waits for the receiver to be
+enabled, then arrives at the programmed frame boundaries.
+
+## Monitor boot verification
+
+The [captured trace](traces/81-302-serial.csv) uses the
+[baseline ROM pair](board-81-180.md#monitor-rom-reset-baseline) and a
+synthetic Winchester image. The probe boot code calls the monitor's
+console input entry at `$002D`. After receiving `$41`, it calls the
+monitor's keyboard output routine at `$0030` with `$04` in C. The trace
+records the serial data-port strobes and complete frames while keeping
+the data bytes out of the CSV.
+
+```sh
+disk=$(mktemp)
+python3 - "$disk" <<'PY'
+import struct
+import sys
+
+sector = bytearray(512)
+# Monitor boot header: load at 9000h, enter at 9000h, load one 128-byte record.
+struct.pack_into("<HHH", sector, 2, 0x9000, 0x9000, 1)
+probe = bytes([
+    0xcd, 0x2d, 0x00,  # Call monitor console input.
+    0xfe, 0x41,        # Compare the returned byte with 'A'.
+    0x20, 0x05,        # Skip keyboard output on mismatch.
+    0x0e, 0x04,        # Load the keyboard command into C.
+    0xcd, 0x30, 0x00,  # Call monitor keyboard output.
+    0x76, 0x18, 0xfd,  # HALT and return to HALT.
+])
+sector[128:128 + len(probe)] = probe
+with open(sys.argv[1], "wb") as image:
+    image.truncate(10_653_696)
+    image.write(sector)
+PY
+cargo run --release --locked -- \
+  --boot-rom roms/81-302.u42 \
+  --character-rom roms/81-187.u31 \
+  --hard-disk "$disk" --keyboard-byte 41 --t-states 23200000 > /tmp/81-302-serial.csv
+diff -u docs/traces/81-302-serial.csv /tmp/81-302-serial.csv
+rm "$disk"
+```
+
+| CPU edge | Observation |
+| ---: | --- |
+| 1,604,416–1,604,752 | The monitor resets SIO1 B at `$07` and writes WR4=`$44`, WR3=`$C1`, WR5=`$E8`, and WR1=`$00`. This enables 8-bit receive and transmit, 1 stop bit, and polling. |
+| 1,604,852–1,605,188 | The same configuration goes to SIO2 A at `$0E`. The printer baud latch is still unset at the end of the trace. |
+| 1,870,825 | The queued keyboard frame reaches the SIO receive FIFO. |
+| 46,119,940–46,120,048 | The ROM's console code reads RR0=`$6D` and drains the keyboard data port at `$05`. |
+| 46,121,070–46,121,128 | The ROM reads RR0=`$6C` with TX room and writes the keyboard data port. The synthetic probe calls this path only after its input comparison succeeds. |
+| 46,387,369 | The keyboard transmit frame finishes. The capture reports one received frame and one transmitted frame. |
+
+A separate synthetic firmware test uses the actual Z80 pins to receive
+two keyboard bytes in interrupt mode 2, with RETI releasing the SIO
+between them.

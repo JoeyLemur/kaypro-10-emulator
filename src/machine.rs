@@ -3,6 +3,7 @@
 use crate::cpu::{CpuInputs, CpuOutputs, Z80a};
 use crate::floppy::{FloppyDisk, Wd1793};
 use crate::rom::{ROM_SIZE, RomImages};
+use crate::serial::SerialPorts;
 use crate::video::Video;
 use crate::winchester::{Wd1002, WinchesterDisk};
 
@@ -73,6 +74,10 @@ pub enum BusDevice {
     Floppy,
     /// The WD1002-HDO task file and data port on the J9 adapter.
     Winchester,
+    /// The U23 or U27 Z80 SIO control or data port.
+    Serial,
+    /// The U16 baud-rate generator's write-only latches.
+    SerialBaud,
     /// A port without a device model. Reads return `0xff`.
     UnmodeledIo,
 }
@@ -100,7 +105,7 @@ struct VideoCycle {
     read_data: u8,
 }
 
-/// A Kaypro 10 with memory, video, and disk controllers wired to the CPU.
+/// A Kaypro 10 with memory, video, serial I/O, and disk controllers.
 pub struct Kaypro10 {
     cpu: Z80a,
     monitor_rom: [u8; ROM_SIZE],
@@ -108,7 +113,10 @@ pub struct Kaypro10 {
     video_cycle: Option<VideoCycle>,
     floppy: Wd1793,
     winchester: Wd1002,
-    disk_read_data: u8,
+    serial: SerialPorts,
+    peripheral_read_data: u8,
+    interrupt_vector: u8,
+    reti_prefix: bool,
     ram: Box<[u8]>,
     system_latch: u8,
     reset_edges: u8,
@@ -126,7 +134,10 @@ impl Kaypro10 {
             video_cycle: None,
             floppy: Wd1793::new(),
             winchester: Wd1002::new(),
-            disk_read_data: OPEN_BUS,
+            serial: SerialPorts::new(),
+            peripheral_read_data: OPEN_BUS,
+            interrupt_vector: OPEN_BUS,
+            reti_prefix: false,
             ram: vec![0; RAM_SIZE].into_boxed_slice(),
             system_latch: OPEN_BUS,
             reset_edges: RESET_EDGES,
@@ -144,7 +155,10 @@ impl Kaypro10 {
         self.video_cycle = None;
         self.floppy.reset();
         self.winchester.set_reset(true, self.edges);
-        self.disk_read_data = OPEN_BUS;
+        self.serial.reset();
+        self.peripheral_read_data = OPEN_BUS;
+        self.interrupt_vector = OPEN_BUS;
+        self.reti_prefix = false;
         // /RST clears U6, disabling the U11 outputs. R17 pulls BANK high
         // until the first system-port write enables U11 again.
         self.system_latch = OPEN_BUS;
@@ -215,6 +229,17 @@ impl Kaypro10 {
         &self.winchester
     }
 
+    /// Inspect the serial controllers and their endpoints.
+    #[must_use]
+    pub fn serial(&self) -> &SerialPorts {
+        &self.serial
+    }
+
+    /// Drive the keyboard and other serial endpoints from a host frontend.
+    pub fn serial_mut(&mut self) -> &mut SerialPorts {
+        &mut self.serial
+    }
+
     /// Return the asserted state of the Z80's active-low floppy NMI input.
     #[must_use]
     pub fn floppy_nmi_asserted(&self) -> bool {
@@ -244,6 +269,7 @@ impl Kaypro10 {
             self.floppy.tick();
         }
         self.winchester.tick(self.edges);
+        self.serial.tick(self.edges);
         let before = self.cpu.outputs();
         let previous = BusOperation::from_pins(before);
         let (video_data, wait) = self.clock_video_bus(before);
@@ -257,21 +283,28 @@ impl Kaypro10 {
                 self.system_latch | PRINTER_STATUS_BIT
             }
             Some(BusOperation::IoRead)
-                if is_floppy_port(before.address) || is_winchester_port(before.address) =>
+                if is_floppy_port(before.address)
+                    || is_winchester_port(before.address)
+                    || is_serial_port(before.address) =>
             {
-                self.disk_read_data
+                self.peripheral_read_data
             }
             Some(BusOperation::IoRead) => video_data,
+            _ if before.m1 && before.iorq => self.interrupt_vector,
             _ => OPEN_BUS,
         };
         let after = self.cpu.tick(CpuInputs {
             data: read_data,
             wait,
+            irq: self.serial.irq(),
             nmi: self.floppy_nmi_asserted(),
-            ..CpuInputs::default()
         });
         let current = BusOperation::from_pins(after);
 
+        if after.m1 && after.iorq && !(before.m1 && before.iorq) {
+            // Only the first edge of M1/IORQ acknowledges the daisy chain.
+            self.interrupt_vector = self.serial.acknowledge();
+        }
         if current == previous {
             return None;
         }
@@ -291,11 +324,14 @@ impl Kaypro10 {
             self.winchester
                 .set_reset(after.data & WINCHESTER_RESET_BIT != 0, self.edges);
         } else if current == Some(BusOperation::IoRead) {
-            // Sample disk registers once and hold the byte through the strobe.
+            // Sample peripheral registers once and hold the byte through the strobe.
             if is_floppy_port(after.address) {
-                self.disk_read_data = self.floppy.read_register(after.address);
+                self.peripheral_read_data = self.floppy.read_register(after.address);
             } else if is_winchester_port(after.address) {
-                self.disk_read_data = self.winchester.read_register(after.address, self.edges);
+                self.peripheral_read_data =
+                    self.winchester.read_register(after.address, self.edges);
+            } else if is_serial_port(after.address) {
+                self.peripheral_read_data = self.serial.read(after.address);
             }
         }
 
@@ -308,6 +344,16 @@ impl Kaypro10 {
         } else if operation == BusOperation::IoWrite && device == BusDevice::Winchester {
             self.winchester
                 .write_register(before.address, before.data, self.edges);
+        } else if operation == BusOperation::IoWrite && device == BusDevice::Serial {
+            self.serial.write(before.address, before.data);
+        } else if operation == BusOperation::IoWrite && device == BusDevice::SerialBaud {
+            self.serial.write_baud(before.address, before.data);
+        } else if operation == BusOperation::OpcodeFetch {
+            // The SIOs see RETI as two consecutive M1 opcode reads.
+            if self.reti_prefix && read_data == 0x4d {
+                self.serial.reti();
+            }
+            self.reti_prefix = read_data == 0xed;
         }
         let data = match operation {
             BusOperation::MemoryWrite | BusOperation::IoWrite => before.data,
@@ -358,6 +404,10 @@ impl Kaypro10 {
             BusOperation::IoRead | BusOperation::IoWrite if is_winchester_port(address) => {
                 BusDevice::Winchester
             }
+            BusOperation::IoRead | BusOperation::IoWrite if is_serial_port(address) => {
+                BusDevice::Serial
+            }
+            BusOperation::IoWrite if is_baud_port(address) => BusDevice::SerialBaud,
             BusOperation::IoRead | BusOperation::IoWrite if is_video_port(address) => {
                 if address & 2 != 0 {
                     BusDevice::VideoRam
@@ -385,6 +435,16 @@ fn is_floppy_port(address: u16) -> bool {
 /// The adapter's Y0 output selects the task file for A7 high and A6–A3 low.
 fn is_winchester_port(address: u16) -> bool {
     address & 0x00f8 == 0x0080
+}
+
+/// U19 selects SIO1 at $04–$07 and SIO2 at $0C–$0F.
+fn is_serial_port(address: u16) -> bool {
+    address & 0x0094 == 0x0004
+}
+
+/// U19 and U3 drive the baud strobes at $00–$03 and $08–$0B.
+fn is_baud_port(address: u16) -> bool {
+    address & 0x0094 == 0
 }
 
 /// U19 drives VIDCS for A7 low and A4–A2 high.

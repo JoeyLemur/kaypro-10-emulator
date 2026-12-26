@@ -1,0 +1,133 @@
+//! Serial register, timing, and interrupt behavior without a CPU.
+
+use super::*;
+
+const KEYBOARD_CONTROL: u16 = 0x07;
+const KEYBOARD_DATA: u16 = 0x05;
+const KEYBOARD_FRAME_EDGES: u64 = KEYBOARD_CLOCK.edges * 16 * 10;
+
+fn write_register(serial: &mut SerialPorts, port: u16, register: u8, value: u8) {
+    serial.write(port, register);
+    serial.write(port, value);
+}
+
+fn configure_keyboard(serial: &mut SerialPorts) {
+    serial.write(KEYBOARD_CONTROL, 0x18);
+    write_register(serial, KEYBOARD_CONTROL, 4, 0x44);
+    write_register(serial, KEYBOARD_CONTROL, 3, 0xc1);
+    write_register(serial, KEYBOARD_CONTROL, 5, 0xe8);
+}
+
+#[test]
+fn keyboard_uses_its_own_clock_and_holds_rx_until_a_complete_frame() {
+    let mut serial = SerialPorts::new();
+    serial.queue_receive(SerialPort::Keyboard, 0xc3);
+    serial.tick(0);
+    assert_eq!(serial.status(SerialPort::Keyboard), 0x6c);
+
+    configure_keyboard(&mut serial);
+    serial.tick(1);
+    serial.tick(KEYBOARD_FRAME_EDGES);
+    assert_eq!(serial.received(SerialPort::Keyboard), 0);
+    serial.tick(KEYBOARD_FRAME_EDGES + 1);
+    assert_eq!(serial.status(SerialPort::Keyboard), 0x6d);
+    assert_eq!(serial.received(SerialPort::Keyboard), 1);
+    assert_eq!(serial.read(KEYBOARD_DATA), 0xc3);
+    assert_eq!(serial.read(KEYBOARD_CONTROL), 0x6c);
+    assert!(!serial.irq());
+}
+
+#[test]
+fn data_buffer_empty_precedes_the_end_of_transmission() {
+    let mut serial = SerialPorts::new();
+    configure_keyboard(&mut serial);
+    serial.write(KEYBOARD_DATA, 0x04);
+    assert_eq!(serial.status(SerialPort::Keyboard) & 4, 0);
+    serial.tick(0);
+    assert_eq!(serial.status(SerialPort::Keyboard) & 4, 4);
+    serial.write(KEYBOARD_CONTROL, 1);
+    assert_eq!(serial.read(KEYBOARD_CONTROL) & 1, 0);
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), None);
+
+    serial.write(KEYBOARD_DATA, 0x84);
+    serial.tick(1);
+    serial.tick(KEYBOARD_FRAME_EDGES - 1);
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), None);
+    serial.tick(KEYBOARD_FRAME_EDGES);
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), Some(0x04));
+    assert_eq!(serial.status(SerialPort::Keyboard) & 4, 4);
+    serial.tick(2 * KEYBOARD_FRAME_EDGES);
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), Some(0x84));
+    serial.write(KEYBOARD_CONTROL, 1);
+    assert_eq!(serial.read(KEYBOARD_CONTROL) & 1, 1);
+    assert_eq!(serial.read(KEYBOARD_CONTROL), 0x6c); // Pointer returned to RR0.
+}
+
+#[test]
+fn fifo_overrun_and_error_reset_follow_the_received_character() {
+    let mut serial = SerialPorts::new();
+    configure_keyboard(&mut serial);
+    for byte in [0x11, 0x22, 0x33, 0x44] {
+        serial.queue_receive(SerialPort::Keyboard, byte);
+    }
+    for index in 0..=4 {
+        serial.tick(index * KEYBOARD_FRAME_EDGES);
+    }
+    assert_eq!(serial.read(KEYBOARD_DATA), 0x11);
+    assert_eq!(serial.read(KEYBOARD_DATA), 0x22);
+    serial.write(KEYBOARD_CONTROL, 1);
+    assert_eq!(serial.read(KEYBOARD_CONTROL) & 0x20, 0x20);
+    assert_eq!(serial.read(KEYBOARD_DATA), 0x44);
+    serial.write(KEYBOARD_CONTROL, 1);
+    assert_eq!(serial.read(KEYBOARD_CONTROL) & 0x20, 0x20);
+    serial.write(KEYBOARD_CONTROL, 0x30); // WR0 error reset.
+    serial.write(KEYBOARD_CONTROL, 1);
+    assert_eq!(serial.read(KEYBOARD_CONTROL) & 0x20, 0);
+}
+
+#[test]
+fn baud_latches_are_independent_and_use_the_low_nibble() {
+    let mut serial = SerialPorts::new();
+    configure_keyboard(&mut serial);
+    write_register(&mut serial, 0x06, 4, 0x44);
+    write_register(&mut serial, 0x0e, 4, 0x44);
+    serial.write_baud(0x63, 0xf5); // Modem 300 baud through an alias.
+    serial.write_baud(0x6a, 0x7e); // Printer 9600 baud.
+    assert_eq!(serial.baud(SerialPort::Modem), Some(300.0));
+    assert_eq!(serial.baud(SerialPort::Printer), Some(9600.0));
+    assert_eq!(serial.baud(SerialPort::Expansion), None);
+    assert!((serial.baud(SerialPort::Keyboard).unwrap() - 300.480_769).abs() < 0.001);
+    serial.reset();
+    write_register(&mut serial, 0x06, 4, 0x44);
+    assert_eq!(serial.baud(SerialPort::Modem), Some(300.0));
+}
+
+#[test]
+fn higher_priority_sio_can_interrupt_before_lower_priority_reti() {
+    let mut serial = SerialPorts::new();
+    configure_keyboard(&mut serial);
+    write_register(&mut serial, KEYBOARD_CONTROL, 2, 0x40);
+    write_register(&mut serial, KEYBOARD_CONTROL, 1, 0x14);
+    write_register(&mut serial, 0x0f, 2, 0x80);
+    write_register(&mut serial, 0x0f, 1, 0x04);
+    write_register(&mut serial, 0x0e, 1, 0x01);
+
+    serial.queue_receive(SerialPort::Keyboard, 0x41);
+    serial.tick(0);
+    serial.tick(KEYBOARD_FRAME_EDGES);
+    assert!(serial.irq());
+    serial.write(KEYBOARD_CONTROL, 2);
+    assert_eq!(serial.read(KEYBOARD_CONTROL), 0x44);
+    assert_eq!(serial.acknowledge(), 0x44);
+    assert!(!serial.irq());
+
+    serial.set_modem_inputs(SerialPort::Printer, true, true);
+    assert!(serial.irq());
+    assert_eq!(serial.acknowledge(), 0x8a);
+    serial.write(0x0e, 0x10); // Clear external/status in the printer ISR.
+    serial.reti();
+    assert!(!serial.irq()); // The keyboard ISR still owns its source.
+    assert_eq!(serial.read(KEYBOARD_DATA), 0x41);
+    serial.reti();
+    assert!(!serial.irq());
+}

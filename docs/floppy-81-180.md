@@ -59,7 +59,8 @@ opens the input image read-only and discards changes on exit.
 
 ## Monitor boot verification
 
-The [captured trace](traces/81-302-floppy.csv) uses the same ROM hashes as
+The [captured trace](traces/81-302-floppy.csv) was recorded at `2fd65d1`
+and uses the same ROM hashes as
 the [reset baseline](board-81-180.md#monitor-rom-reset-baseline) and a
 newly generated all-zero disk image. It collapses consecutive polls of
 the same status value at the same instruction. For data-port access it

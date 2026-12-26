@@ -34,6 +34,11 @@ WD1002-HDO serves the monitor through the buffered task file at ports
 reproducible monitor run with a synthetic disk.
 [Winchester notes](docs/winchester-81-180.md) · [Winchester initialization trace](docs/traces/81-302-winchester.csv)
 
+The two Z80 SIOs provide asynchronous serial I/O and the J5 keyboard
+interface. Use `--keyboard-byte HEX` to queue a keyboard byte in a headless
+run. Repeat the option for additional bytes.
+[Serial notes](docs/serial-81-180.md) · [Serial initialization trace](docs/traces/81-302-serial.csv)
+
 ## CPU core
 
 The Z80A runs at 4 MHz on the Kaypro 10. The CPU library advances one clock
@@ -100,8 +105,7 @@ The pin tests exercise half-cycle edges, interrupts, and wait states separately.
 
 ## Machine roadmap
 
-1. Implement the keyboard and serial I/O. Verify a CP/M boot with the
-   corresponding disk images.
+1. Verify a CP/M boot with the corresponding disk images.
 2. Add the SDL3 frontend and verify native desktop builds on macOS, Windows,
    and Linux.
 

@@ -66,7 +66,8 @@ writes and format changes stay in memory for the run.
 
 ## Monitor boot verification
 
-The [captured trace](traces/81-302-winchester.csv) uses the same ROMs and
+The [captured trace](traces/81-302-winchester.csv) was recorded at `e8d8341`
+and uses the same ROMs and
 hashes as the [reset baseline](board-81-180.md#monitor-rom-reset-baseline).
 The Winchester image contains only zeroes. The capture verifies
 controller initialization and sector transfers. Run with the floppy
