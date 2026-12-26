@@ -12,6 +12,7 @@ use kayproemu::rom::RomImages;
 
 const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--t-states COUNT]\n\
 Run a headless monitor boot trace. COUNT defaults to 2500000.\n\
+Floppy images may be ImageDisk (.imd) or raw 400 KiB Kaypro media.\n\
 Trace reset, initial memory transfers, and I/O through the first unmodeled I/O read.";
 const DEFAULT_T_STATES: u64 = 2_500_000;
 const TRACED_MEMORY_TRANSFERS: u64 = 16;

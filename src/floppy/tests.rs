@@ -1,6 +1,10 @@
 //! Exercise controller deadlines and data transfers without relying on firmware.
 
 use super::*;
+use crate::floppy::disk::{SECTOR_BYTES, SECTORS};
+
+const BYTE_CLOCKS: u64 = 32;
+const TRACK_BYTES: usize = 6_250;
 
 fn controller() -> Wd1793 {
     let mut controller = Wd1793::new();
@@ -145,9 +149,17 @@ fn writes_a_deleted_sector_and_honors_the_first_byte_deadline_and_write_protect(
     }
     clock_until(&mut fdc, 4 * BYTE_CLOCKS, Wd1793::intrq);
     assert_eq!(fdc.read_register(0), LOST_DATA);
-    let (payload, deleted) = fdc.disk().unwrap().sector(0, 0, 0);
+    let disk = fdc.disk().unwrap();
+    let sector = disk.track(0, 0).unwrap().sector(0);
+    let payload = disk.payload(sector);
     assert_eq!(payload[..4], [0xa5, 0, 0xa5, 0xa5]);
-    assert!(deleted);
+    assert!(matches!(
+        sector.data,
+        SectorData::Available {
+            deleted: true,
+            bad_crc: false
+        }
+    ));
 
     let mut protected = FloppyDisk::from_bytes(vec![0; IMAGE_BYTES]).unwrap();
     protected.set_write_protected(true);
@@ -190,7 +202,9 @@ fn formats_a_canonical_track_and_reads_it_back_until_index() {
     assert_eq!(fdc.phase, 0);
     assert_eq!(fdc.read_register(0), 0);
     for ordinal in 0..SECTORS {
-        let (payload, _) = fdc.disk().unwrap().sector(0, 0, ordinal);
+        let disk = fdc.disk().unwrap();
+        let sector = disk.track(0, 0).unwrap().sector(usize::from(ordinal));
+        let payload = disk.payload(sector);
         assert_eq!(payload, &[ordinal + 0x40; SECTOR_BYTES]);
     }
 
@@ -206,7 +220,7 @@ fn formats_a_canonical_track_and_reads_it_back_until_index() {
     }
     assert_eq!(fdc.time - start, REVOLUTION);
     assert_eq!(decoded.len(), TRACK_BYTES);
-    assert_eq!(decoded[FIRST_ID + DATA_OFFSET], 0x40);
+    assert_eq!(decoded[128 + Encoding::Mfm.data_start()], 0x40);
     assert_eq!(fdc.read_register(0), 0);
 }
 
@@ -230,4 +244,105 @@ fn multiple_read_advances_the_sector_register_and_reports_the_missing_record() {
     clock_until(&mut fdc, 4 * REVOLUTION, Wd1793::intrq);
     assert_eq!(fdc.read_register(2), 10);
     assert_eq!(fdc.read_register(0), RECORD_NOT_FOUND);
+}
+
+/// Read a whole stream and verify the density's byte interval.
+fn read_stream(fdc: &mut Wd1793, length: usize, byte_clocks: u64) -> Vec<u8> {
+    clock_until(fdc, REVOLUTION, Wd1793::drq);
+    let first = fdc.time;
+    (0..length)
+        .map(|index| {
+            clock_until(fdc, byte_clocks, Wd1793::drq);
+            assert_eq!(fdc.time, first + index as u64 * byte_clocks);
+            fdc.read_register(3)
+        })
+        .collect()
+}
+
+#[test]
+fn imd_preserves_mapped_address_fields_interleave_and_sector_status() {
+    let mut fdc = controller();
+    let mut image = b"IMD 1.18: 01/01/2000 00:00:00\r\nSynthetic media\r\n\x1a".to_vec();
+    image.extend([4, 0, 0xc1, 3, 0xff]); // 300 kbps MFM, physical track 0/1.
+    image.extend([18, 10, 14]); // Rotational order, independent of numeric ID.
+    image.extend([7, 7, 7]); // Mapped ID cylinders.
+    image.extend([0, 1, 0]); // Mapped ID heads.
+    image.extend([128, 0, 0, 1, 128, 0]); // Per-sector sizes, little-endian.
+    image.extend([8, 0xa5, 1]); // Deleted, bad CRC, compressed; then normal literal.
+    image.extend(0..=255);
+    image.push(0); // The third sector has an ID but no readable data.
+    fdc.insert_disk(FloppyDisk::from_imd(&image).unwrap());
+    fdc.set_latch(0xd0); // Read physical head 1.
+
+    for address in [[7, 0, 18, 0, 0xed, 0x20], [7, 1, 10, 1, 0x40, 0xeb]] {
+        fdc.write_register(0, 0xc0);
+        assert_eq!(read_stream(&mut fdc, 6, BYTE_CLOCKS), address);
+        clock_until(&mut fdc, BYTE_CLOCKS, Wd1793::intrq);
+        assert_eq!(fdc.read_register(2), 7);
+        assert_eq!(fdc.read_register(0), 0);
+    }
+
+    fdc.write_register(1, 7);
+    fdc.write_register(2, 10);
+    fdc.write_register(0, 0x8a); // Enable side comparison with ID head 1.
+    assert_eq!(
+        read_stream(&mut fdc, 256, BYTE_CLOCKS),
+        (0..=255).collect::<Vec<_>>()
+    );
+    clock_until(&mut fdc, 3 * BYTE_CLOCKS, Wd1793::intrq);
+    assert_eq!(fdc.read_register(0), 0);
+
+    fdc.write_register(2, 18);
+    fdc.write_register(0, 0x92); // A bad CRC also terminates a multiple-record read.
+    assert_eq!(read_stream(&mut fdc, 128, BYTE_CLOCKS), [0xa5; 128]);
+    clock_until(&mut fdc, 3 * BYTE_CLOCKS, Wd1793::intrq);
+    assert_eq!(fdc.read_register(2), 18);
+    assert_eq!(fdc.read_register(0), CRC_ERROR | DELETED_OR_WRITE_FAULT);
+
+    fdc.write_register(2, 14);
+    fdc.write_register(0, 0x82);
+    clock_until(&mut fdc, 4 * REVOLUTION, Wd1793::intrq);
+    assert_eq!(fdc.read_register(0), RECORD_NOT_FOUND);
+    assert!(!fdc.drq());
+
+    // Writing an existing ID replaces unavailable data in the mounted image.
+    fdc.write_register(0, 0xa2);
+    for _ in 0..128 {
+        clock_until(&mut fdc, REVOLUTION, Wd1793::drq);
+        fdc.write_register(3, 0x7e);
+    }
+    clock_until(&mut fdc, 4 * BYTE_CLOCKS, Wd1793::intrq);
+    assert_eq!(fdc.read_register(0), 0);
+    fdc.write_register(0, 0x82);
+    assert_eq!(read_stream(&mut fdc, 128, BYTE_CLOCKS), [0x7e; 128]);
+    clock_until(&mut fdc, 3 * BYTE_CLOCKS, Wd1793::intrq);
+    assert_eq!(fdc.read_register(0), 0);
+}
+
+#[test]
+fn imd_single_density_tracks_require_fm_and_use_64_clock_bytes() {
+    let mut fdc = controller();
+    let mut image = b"IMD 1.18: 01/01/2000 00:00:00\r\n\x1a".to_vec();
+    image.extend([2, 0, 0, 1, 0, 1, 2, 0xe5]); // One 128-byte FM sector.
+    fdc.insert_disk(FloppyDisk::from_imd(&image).unwrap());
+    fdc.write_register(0, 0xc0);
+    clock_until(&mut fdc, 4 * REVOLUTION, Wd1793::intrq);
+    assert_eq!(fdc.read_register(0), RECORD_NOT_FOUND);
+    assert!(!fdc.drq());
+
+    fdc.set_latch(0xf4); // Select single density without changing drive or head.
+    let fm_clocks = Encoding::Fm.byte_clocks();
+    fdc.write_register(0, 0xc0);
+    assert_eq!(
+        read_stream(&mut fdc, 6, fm_clocks),
+        [0, 0, 1, 0, 0xd2, 0xc3]
+    );
+    clock_until(&mut fdc, fm_clocks, Wd1793::intrq);
+    assert_eq!(fdc.read_register(0), 0);
+
+    fdc.write_register(2, 1);
+    fdc.write_register(0, 0x80);
+    assert_eq!(read_stream(&mut fdc, 128, fm_clocks), [0xe5; 128]);
+    clock_until(&mut fdc, 3 * fm_clocks, Wd1793::intrq);
+    assert_eq!(fdc.read_register(0), 0);
 }

@@ -1,61 +1,291 @@
-//! Sector image and generated MFM track layout for the Kaypro 10.
+//! Sector-backed media and generated track layout for the WD1793.
 
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read};
 use std::ops::Range;
 use std::path::Path;
 
+use super::imd;
+
 pub(super) const CYLINDERS: u8 = 40;
-pub(super) const HEADS: u8 = 2;
+const HEADS: u8 = 2;
 pub(super) const SECTORS: u8 = 10;
 pub(super) const SECTOR_BYTES: usize = 512;
-pub(super) const TRACK_BYTES: usize = 6_250;
-pub(super) const FIRST_ID: usize = 128;
-pub(super) const ID_BYTES: usize = 22;
-pub(super) const SECTOR_SPAN: usize = 606;
-pub(super) const DATA_OFFSET: usize = ID_BYTES + 22 + 12 + 3 + 1;
+pub(super) const REVOLUTION: u64 = 200_000;
 
 /// Byte length of a raw, double-sided Kaypro 10 floppy image.
 pub const IMAGE_BYTES: usize =
     CYLINDERS as usize * HEADS as usize * SECTORS as usize * SECTOR_BYTES;
 
-/// A 40-cylinder, two-head Kaypro floppy image with ten 512-byte sectors per head.
+/// The drive uses one of these recording densities at its nominal speed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Encoding {
+    Fm,
+    Mfm,
+}
+
+impl Encoding {
+    pub(super) fn byte_clocks(self) -> u64 {
+        match self {
+            Self::Fm => 64,
+            Self::Mfm => 32,
+        }
+    }
+
+    fn track_bytes(self) -> usize {
+        (REVOLUTION / self.byte_clocks()) as usize
+    }
+
+    fn gap_byte(self) -> u8 {
+        match self {
+            Self::Fm => 0xff,
+            Self::Mfm => 0x4e,
+        }
+    }
+
+    fn first_id(self) -> usize {
+        match self {
+            Self::Fm => 73,
+            Self::Mfm => 128,
+        }
+    }
+
+    fn sync_bytes(self) -> usize {
+        match self {
+            Self::Fm => 6,
+            Self::Mfm => 15,
+        }
+    }
+
+    /// Byte offset just past a complete ID field, relative to its sync start.
+    pub(super) fn id_end(self) -> usize {
+        self.sync_bytes() + 1 + 6
+    }
+
+    /// Time from the end of the ID field to the start of write preamble.
+    pub(super) fn pre_write_gap(self) -> usize {
+        match self {
+            Self::Fm => 11,
+            Self::Mfm => 22,
+        }
+    }
+
+    /// Byte offset of the data payload, relative to the ID's sync start.
+    pub(super) fn data_start(self) -> usize {
+        self.id_end() + self.pre_write_gap() + self.sync_bytes() + 1
+    }
+
+    /// Prefix the mark with its synchronization bytes and return the CRC seed.
+    fn mark(self, bytes: &mut [u8], at: usize, mark: u8) -> u16 {
+        let mark_at = at + self.sync_bytes();
+        bytes[at..mark_at].fill(0);
+        let crc_at = if self == Self::Mfm {
+            bytes[mark_at - 3..mark_at].fill(0xa1);
+            mark_at - 3
+        } else {
+            mark_at
+        };
+        bytes[mark_at] = mark;
+        crc(&bytes[crc_at..=mark_at], 0xffff)
+    }
+}
+
+/// The on-disk address field can differ from the physical drive position.
+pub(super) struct SectorId {
+    pub(super) cylinder: u8,
+    pub(super) head: u8,
+    pub(super) number: u8,
+    pub(super) size_code: u8,
+}
+
+impl SectorId {
+    pub(super) fn len(&self) -> usize {
+        128 << self.size_code
+    }
+
+    /// Address bytes in disk order followed by the CRC for the selected mode.
+    pub(super) fn field(&self, encoding: Encoding) -> [u8; 6] {
+        let bytes = [self.cylinder, self.head, self.number, self.size_code];
+        let prefix: &[u8] = if encoding == Encoding::Mfm {
+            &[0xa1, 0xa1, 0xa1, 0xfe]
+        } else {
+            &[0xfe]
+        };
+        let [high, low] = crc(&bytes, crc(prefix, 0xffff)).to_be_bytes();
+        [bytes[0], bytes[1], bytes[2], bytes[3], high, low]
+    }
+}
+
+/// An ID can be present on an image even when its data could not be recovered.
+#[derive(Clone, Copy)]
+pub(super) enum SectorData {
+    Unavailable,
+    Available { deleted: bool, bad_crc: bool },
+}
+
+pub(super) struct Sector {
+    pub(super) id: SectorId,
+    storage: usize,
+    id_start: usize,
+    pub(super) data: SectorData,
+}
+
+impl Sector {
+    pub(super) fn new(id: SectorId, storage: usize, data: SectorData) -> Self {
+        Self {
+            id,
+            storage,
+            id_start: 0,
+            data,
+        }
+    }
+
+    fn range(&self) -> Range<usize> {
+        self.storage..self.storage + self.id.len()
+    }
+}
+
+pub(super) struct Track {
+    pub(super) encoding: Encoding,
+    sectors: Vec<Sector>,
+}
+
+impl Track {
+    /// Generate positions in the order supplied by the image's sector map.
+    pub(super) fn new(encoding: Encoding, mut sectors: Vec<Sector>) -> io::Result<Self> {
+        let first_id = encoding.first_id();
+        let fields: usize = sectors
+            .iter()
+            .map(|sector| encoding.data_start() + sector.id.len() + 2)
+            .sum();
+        let spare = encoding
+            .track_bytes()
+            .checked_sub(first_id + fields)
+            .ok_or_else(|| {
+                invalid_image("sector fields exceed one revolution at the drive's data rate")
+            })?;
+        let nominal_gap = if encoding == Encoding::Mfm { 32 } else { 27 };
+        let gap = nominal_gap.min(spare / sectors.len().max(1));
+        let mut position = first_id;
+        for sector in &mut sectors {
+            sector.id_start = position;
+            position += encoding.data_start() + sector.id.len() + 2 + gap;
+        }
+        Ok(Self { encoding, sectors })
+    }
+
+    /// Find a sector by the generated byte position where its ID sync begins.
+    pub(super) fn sector_starting_at(&self, byte: usize) -> Option<usize> {
+        self.sectors
+            .binary_search_by_key(&byte, |sector| sector.id_start)
+            .ok()
+    }
+
+    pub(super) fn sector(&self, ordinal: usize) -> &Sector {
+        &self.sectors[ordinal]
+    }
+}
+
+/// A mounted sector image, with track order and address fields available to the controller.
 ///
-/// Natively stores sector payloads in cylinder, head, then ascending sector-ID
-/// order. Writes modify the mounted copy in memory.
+/// Both raw Kaypro and ImageDisk media can be read and written in memory.
 pub struct FloppyDisk {
-    bytes: Box<[u8]>,
-    deleted: [bool; IMAGE_BYTES / SECTOR_BYTES],
+    bytes: Vec<u8>,
+    tracks: BTreeMap<(u8, u8), Track>,
+    raw: bool,
     protected: bool,
 }
 
 impl FloppyDisk {
-    /// Load a raw image without opening the source file for writing.
+    /// Load a raw Kaypro or ImageDisk image without opening the source for writing.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
-        let mut bytes = Vec::with_capacity(IMAGE_BYTES);
-        File::open(path)
-            .and_then(|file| file.take((IMAGE_BYTES + 1) as u64).read_to_end(&mut bytes))
-            .and_then(|_| Self::from_bytes(bytes))
+        Self::load_file(path)
             .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
     }
 
-    /// Mount an exact-size raw image whose initial data marks are all normal.
+    fn load_file(path: &Path) -> io::Result<Self> {
+        let file = File::open(path)?;
+        let length = file.metadata()?.len();
+        let mut input = BufReader::new(file);
+        let imd_extension = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("imd"));
+        if imd_extension {
+            return imd::read(input);
+        }
+        if length != IMAGE_BYTES as u64 {
+            // Keep the length-based raw contract, including raw data that
+            // happens to start with the IMD signature.
+            let mut signature = [0; 4];
+            let prefix_len = length.min(signature.len() as u64) as usize;
+            input.read_exact(&mut signature[..prefix_len])?;
+            if signature == *b"IMD " {
+                return imd::read(signature.as_slice().chain(input));
+            }
+            return Err(raw_length_error());
+        }
+        let mut bytes = Vec::with_capacity(IMAGE_BYTES);
+        input
+            .take((IMAGE_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        Self::from_bytes(bytes)
+    }
+
+    /// Mount an exact-size raw Kaypro image whose initial data marks are all normal.
     pub fn from_bytes(bytes: Vec<u8>) -> io::Result<Self> {
         if bytes.len() != IMAGE_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("expected a {IMAGE_BYTES}-byte raw Kaypro floppy image"),
-            ));
+            return Err(raw_length_error());
+        }
+        let mut tracks = BTreeMap::new();
+        let mut storage = 0;
+        for cylinder in 0..CYLINDERS {
+            for head in 0..HEADS {
+                let sectors = (0..SECTORS)
+                    .map(|ordinal| {
+                        let sector = Sector::new(
+                            raw_id(cylinder, head, ordinal),
+                            storage,
+                            SectorData::Available {
+                                deleted: false,
+                                bad_crc: false,
+                            },
+                        );
+                        storage += SECTOR_BYTES;
+                        sector
+                    })
+                    .collect();
+                tracks.insert((cylinder, head), Track::new(Encoding::Mfm, sectors)?);
+            }
         }
         Ok(Self {
-            bytes: bytes.into_boxed_slice(),
-            deleted: [false; IMAGE_BYTES / SECTOR_BYTES],
+            bytes,
+            tracks,
+            raw: true,
             protected: false,
         })
     }
 
-    /// Return the current raw sector payloads, including guest writes.
+    /// Mount an ImageDisk image, preserving its recorded sector IDs and order.
+    pub fn from_imd(bytes: &[u8]) -> io::Result<Self> {
+        imd::read(bytes)
+    }
+
+    pub(super) fn from_imd_tracks(bytes: Vec<u8>, tracks: BTreeMap<(u8, u8), Track>) -> Self {
+        Self {
+            bytes,
+            tracks,
+            raw: false,
+            protected: false,
+        }
+    }
+
+    /// Borrow the current sector payloads, including guest writes.
+    ///
+    /// For raw disks this is the original file layout. For ImageDisk this is
+    /// decoded payloads in input track and sector-map order, with zero-filled
+    /// slots for unavailable sectors. It does not include ImageDisk metadata.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
@@ -72,72 +302,74 @@ impl FloppyDisk {
         self.protected
     }
 
-    /// Resolve a physical track and ordinal within that track.
-    fn slot(cylinder: u8, head: u8, ordinal: u8) -> usize {
-        (usize::from(cylinder) * usize::from(HEADS) + usize::from(head)) * usize::from(SECTORS)
-            + usize::from(ordinal)
+    pub(super) fn track(&self, cylinder: u8, head: u8) -> Option<&Track> {
+        self.tracks.get(&(cylinder, head))
     }
 
-    fn payload(slot: usize) -> Range<usize> {
-        slot * SECTOR_BYTES..(slot + 1) * SECTOR_BYTES
+    pub(super) fn payload(&self, sector: &Sector) -> &[u8] {
+        &self.bytes[sector.range()]
     }
 
-    /// Read sector payload and data mark by physical location.
-    pub(super) fn sector(&self, cylinder: u8, head: u8, ordinal: u8) -> (&[u8], bool) {
-        let slot = Self::slot(cylinder, head, ordinal);
-        (&self.bytes[Self::payload(slot)], self.deleted[slot])
-    }
-
-    /// Replace a complete sector in memory.
+    /// Replace a complete sector in memory and record its new data mark.
     pub(super) fn write_sector(
         &mut self,
         cylinder: u8,
         head: u8,
-        ordinal: u8,
+        ordinal: usize,
         payload: &[u8],
         deleted: bool,
     ) {
-        let slot = Self::slot(cylinder, head, ordinal);
-        self.bytes[Self::payload(slot)].copy_from_slice(payload);
-        self.deleted[slot] = deleted;
+        let sector = &mut self.tracks.get_mut(&(cylinder, head)).unwrap().sectors[ordinal];
+        self.bytes[sector.range()].copy_from_slice(payload);
+        sector.data = SectorData::Available {
+            deleted,
+            bad_crc: false,
+        };
     }
 
     /// Generate the decoded bytes for one revolution, including gaps and CRCs.
-    pub(super) fn read_track(&self, cylinder: u8, head: u8) -> Vec<u8> {
-        let mut track = Vec::with_capacity(TRACK_BYTES);
-        track.extend([0x4e; 80]);
-        track.extend([0; 12]);
-        track.extend([0xc2, 0xc2, 0xc2, 0xfc]);
-        track.resize(FIRST_ID, 0x4e);
-        for ordinal in 0..SECTORS {
-            track.extend([0; 12]);
-            track.extend([0xa1, 0xa1, 0xa1, 0xfe]);
-            track.extend(id_field(cylinder, head, ordinal));
-            track.extend([0x4e; 22]);
-            track.extend([0; 12]);
-            let (payload, deleted) = self.sector(cylinder, head, ordinal);
-            let mark = if deleted { 0xf8 } else { 0xfb };
-            let prefix = [0xa1, 0xa1, 0xa1, mark];
-            track.extend(prefix);
-            track.extend_from_slice(payload);
-            track.extend(crc(payload, crc(&prefix, 0xffff)).to_be_bytes());
-            track.extend([0x4e; 32]);
+    pub(super) fn read_track(&self, track: &Track) -> Vec<u8> {
+        let encoding = track.encoding;
+        let mut bytes = vec![encoding.gap_byte(); encoding.track_bytes()];
+        if encoding == Encoding::Mfm {
+            bytes[80..92].fill(0);
+            bytes[92..96].copy_from_slice(&[0xc2, 0xc2, 0xc2, 0xfc]);
+        } else {
+            bytes[40..46].fill(0);
+            bytes[46] = 0xfc;
         }
-        track.resize(TRACK_BYTES, 0x4e);
-        track
+        for sector in &track.sectors {
+            encoding.mark(&mut bytes, sector.id_start, 0xfe);
+            let id_end = sector.id_start + encoding.id_end();
+            bytes[id_end - 6..id_end].copy_from_slice(&sector.id.field(encoding));
+
+            if let SectorData::Available { deleted, bad_crc } = sector.data {
+                let start = sector.id_start + encoding.data_start();
+                let mark = if deleted { 0xf8 } else { 0xfb };
+                let checksum = encoding.mark(&mut bytes, id_end + encoding.pre_write_gap(), mark);
+                let payload = self.payload(sector);
+                let end = start + payload.len();
+                bytes[start..end].copy_from_slice(payload);
+                let checksum = crc(payload, checksum) ^ u16::from(bad_crc);
+                bytes[end..end + 2].copy_from_slice(&checksum.to_be_bytes());
+            }
+        }
+        bytes
     }
 
-    /// Import a complete, representable format operation atomically.
-    ///
-    /// Missing-clock flags keep marks embedded in sector payloads from being
-    /// mistaken for sector boundaries. The fixed image geometry cannot retain
-    /// other sector layouts, duplicate IDs, or deliberate CRC faults.
+    /// Write Track currently accepts complete formats in the raw Kaypro geometry.
+    pub(super) fn can_format(&self, cylinder: u8) -> bool {
+        self.raw && cylinder < CYLINDERS
+    }
+
+    /// Import a complete raw format operation atomically.
     pub(super) fn write_track(&mut self, cylinder: u8, head: u8, track: &TrackFormat) -> bool {
         let mut sectors = [const { None }; SECTORS as usize];
         let mut id = None;
         let mut offset = 3;
         let bytes = &track.bytes;
         while offset < bytes.len() {
+            // Missing-clock flags distinguish address marks from sector data.
             if !track.sync[offset - 3..offset].iter().all(|&sync| sync)
                 || bytes[offset - 3..offset] != [0xa1; 3]
             {
@@ -147,8 +379,9 @@ impl FloppyDisk {
             if bytes[offset] == 0xfe {
                 id = bytes.get(offset + 1..offset + 7).and_then(|field| {
                     let ordinal = field[2].checked_sub(head * SECTORS)?;
-                    (ordinal < SECTORS && field == id_field(cylinder, head, ordinal))
-                        .then_some(ordinal)
+                    (ordinal < SECTORS
+                        && field == raw_id(cylinder, head, ordinal).field(Encoding::Mfm))
+                    .then_some(ordinal)
                 });
                 offset += 7;
             } else if matches!(bytes[offset], 0xf8 | 0xfb) {
@@ -172,11 +405,30 @@ impl FloppyDisk {
         if sectors.iter().any(Option::is_none) {
             return false;
         }
-        for (ordinal, sector) in (0..SECTORS).zip(sectors.into_iter().flatten()) {
-            let (payload, deleted) = sector;
+        for (ordinal, (payload, deleted)) in sectors.into_iter().flatten().enumerate() {
             self.write_sector(cylinder, head, ordinal, &bytes[payload], deleted);
         }
         true
+    }
+}
+
+fn raw_length_error() -> io::Error {
+    invalid_image(format!(
+        "expected a {IMAGE_BYTES}-byte raw Kaypro floppy image or an IMD image"
+    ))
+}
+
+pub(super) fn invalid_image(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+/// The raw Kaypro geometry uses ID head 0 on both physical sides.
+fn raw_id(cylinder: u8, head: u8, ordinal: u8) -> SectorId {
+    SectorId {
+        cylinder,
+        head: 0,
+        number: head * SECTORS + ordinal,
+        size_code: 2,
     }
 }
 
@@ -190,8 +442,8 @@ pub(super) struct TrackFormat {
 impl TrackFormat {
     pub(super) fn new() -> Self {
         Self {
-            bytes: Vec::with_capacity(TRACK_BYTES),
-            sync: Vec::with_capacity(TRACK_BYTES),
+            bytes: Vec::with_capacity(Encoding::Mfm.track_bytes()),
+            sync: Vec::with_capacity(Encoding::Mfm.track_bytes()),
             checksum: 0xffff,
         }
     }
@@ -226,15 +478,8 @@ impl TrackFormat {
 
     /// Test whether a whole revolution has been formatted.
     pub(super) fn complete(&self) -> bool {
-        self.bytes.len() >= TRACK_BYTES
+        self.bytes.len() >= Encoding::Mfm.track_bytes()
     }
-}
-
-/// The Kaypro sector ID's side field is zero on both physical heads.
-pub(super) fn id_field(cylinder: u8, head: u8, ordinal: u8) -> [u8; 6] {
-    let sector = head * SECTORS + ordinal;
-    let [high, low] = crc(&[0xa1, 0xa1, 0xa1, 0xfe, cylinder, 0, sector, 2], 0xffff).to_be_bytes();
-    [cylinder, 0, sector, 2, high, low]
 }
 
 /// Update the floppy CRC-16 with the decoded bytes of a field.

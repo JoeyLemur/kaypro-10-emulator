@@ -1,21 +1,18 @@
 //! WD1793 floppy controller on the Kaypro 10 81-180 board.
 
 mod disk;
+mod imd;
 
 pub use disk::{FloppyDisk, IMAGE_BYTES};
 
-use disk::{
-    CYLINDERS, DATA_OFFSET, FIRST_ID, ID_BYTES, SECTOR_BYTES, SECTOR_SPAN, SECTORS, TRACK_BYTES,
-    TrackFormat, id_field,
-};
+use disk::{Encoding, REVOLUTION, SectorData, TrackFormat};
 
-const BYTE_CLOCKS: u64 = 32; // MFM, 250 kbit/s at a 1 MHz controller clock.
-const REVOLUTION: u64 = TRACK_BYTES as u64 * BYTE_CLOCKS;
 const INDEX_CLOCKS: u64 = 2_000;
 const SETTLE_CLOCKS: u64 = 30_000;
 const STEP_CLOCKS: [u64; 4] = [6_000, 12_000, 20_000, 30_000];
 
 const LOST_DATA: u8 = 0x04;
+const CRC_ERROR: u8 = 0x08;
 const RECORD_NOT_FOUND: u8 = 0x10; // Seek error for Type I.
 const DELETED_OR_WRITE_FAULT: u8 = 0x20;
 const WRITE_PROTECT: u8 = 0x40;
@@ -42,13 +39,13 @@ enum Search {
 struct Location {
     cylinder: u8,
     head: u8,
-    ordinal: u8,
+    ordinal: usize,
 }
 
 /// Continuation after the last byte of a read stream.
 enum ReadEnd {
     Command,
-    Sector { deleted: bool },
+    Sector { deleted: bool, bad_crc: bool },
 }
 
 enum State {
@@ -68,9 +65,13 @@ enum State {
     },
     WriteSector {
         location: Location,
+        length: usize,
         bytes: Vec<u8>,
     },
-    WritePreamble(Location),
+    WritePreamble {
+        location: Location,
+        length: usize,
+    },
     WriteTrack {
         location: Location,
         track: TrackFormat,
@@ -272,8 +273,12 @@ impl Wd1793 {
         self.selected() && self.motor_on() && self.disk.is_some()
     }
 
-    fn mfm(&self) -> bool {
-        self.latch & 0x20 == 0
+    fn encoding(&self) -> Encoding {
+        if self.latch & 0x20 == 0 {
+            Encoding::Mfm
+        } else {
+            Encoding::Fm
+        }
     }
 
     fn head(&self) -> u8 {
@@ -292,7 +297,7 @@ impl Wd1793 {
         matches!(
             self.state,
             State::Read { .. }
-                | State::WritePreamble(_)
+                | State::WritePreamble { .. }
                 | State::WriteSector { .. }
                 | State::WriteTrack { .. }
         )
@@ -479,20 +484,30 @@ impl Wd1793 {
                 }
             }
             State::Read { bytes, cursor, end } => self.read_byte(bytes, cursor, end),
-            State::WritePreamble(location) => {
+            State::WritePreamble { location, length } => {
                 if self.drq {
                     self.fail(LOST_DATA);
                 } else {
+                    let encoding = self.encoding();
+                    let preamble =
+                        encoding.data_start() - encoding.id_end() - encoding.pre_write_gap();
                     self.schedule(
                         State::WriteSector {
                             location,
-                            bytes: Vec::with_capacity(SECTOR_BYTES),
+                            length,
+                            bytes: Vec::with_capacity(length),
                         },
-                        (DATA_OFFSET - ID_BYTES - 22) as u64 * BYTE_CLOCKS,
+                        preamble as u64 * encoding.byte_clocks(),
                     );
                 }
             }
-            State::WriteSector { location, bytes } => self.write_sector_byte(location, bytes),
+            State::WriteSector {
+                location,
+                length,
+                bytes,
+            } => {
+                self.write_sector_byte(location, length, bytes);
+            }
             State::WriteTrack { location, track } => self.write_track_byte(location, track),
             State::Idle | State::Search { .. } => unreachable!("only timed states advance"),
         }
@@ -517,17 +532,24 @@ impl Wd1793 {
                     return;
                 }
             }
-            if self.mfm() && self.cylinder < CYLINDERS && self.phase.is_multiple_of(BYTE_CLOCKS) {
+            let encoding = self.encoding();
+            let byte_clocks = encoding.byte_clocks();
+            if self.phase.is_multiple_of(byte_clocks) {
                 let offset = match operation {
-                    Search::Address => ID_BYTES - 5, // First ID byte out of the shifter.
-                    Search::Sector { write: false } => DATA_OFFSET + 1,
-                    _ => ID_BYTES,
+                    Search::Address => encoding.id_end() - 5, // First ID byte out of the shifter.
+                    Search::Sector { write: false } => encoding.data_start() + 1,
+                    _ => encoding.id_end(),
                 };
-                let byte = (self.phase / BYTE_CLOCKS) as usize;
-                if let Some(delta) = byte.checked_sub(FIRST_ID + offset)
-                    && delta.is_multiple_of(SECTOR_SPAN)
-                    && delta / SECTOR_SPAN < usize::from(SECTORS)
-                    && self.found_field(operation, (delta / SECTOR_SPAN) as u8)
+                let byte = (self.phase / byte_clocks) as usize;
+                if let Some(id_start) = byte.checked_sub(offset)
+                    && let Some(track) = self
+                        .disk
+                        .as_ref()
+                        .unwrap()
+                        .track(self.cylinder, self.head())
+                    && track.encoding == encoding
+                    && let Some(ordinal) = track.sector_starting_at(id_start)
+                    && self.found_field(operation, ordinal)
                 {
                     return;
                 }
@@ -537,24 +559,26 @@ impl Wd1793 {
     }
 
     /// Respond to the next matching field of the generated track layout.
-    fn found_field(&mut self, operation: Search, ordinal: u8) -> bool {
+    fn found_field(&mut self, operation: Search, ordinal: usize) -> bool {
         let cylinder = self.cylinder;
         let head = self.head();
+        let disk = self.disk.as_ref().unwrap();
+        let track = disk.track(cylinder, head).unwrap();
+        let sector = track.sector(ordinal);
         match operation {
-            Search::Verify if cylinder == self.track => self.finish(),
+            Search::Verify if sector.id.cylinder == self.track => self.finish(),
             Search::Address => {
-                self.sector = cylinder;
+                self.sector = sector.id.cylinder;
                 self.read_byte(
-                    id_field(cylinder, head, ordinal).to_vec(),
+                    sector.id.field(track.encoding).to_vec(),
                     0,
                     ReadEnd::Command,
                 );
             }
             Search::Sector { write }
-                if cylinder == self.track
-                    && self.sector == head * SECTORS + ordinal
-                    // If side compare is enabled, S must equal the ID side (0).
-                    && self.command & 0x0a != 0x0a =>
+                if sector.id.cylinder == self.track
+                    && self.sector == sector.id.number
+                    && (self.command & 2 == 0 || (self.command >> 3) & 1 == sector.id.head) =>
             {
                 if write {
                     if self.protected() {
@@ -562,18 +586,25 @@ impl Wd1793 {
                     } else {
                         self.drq = true;
                         self.schedule(
-                            State::WritePreamble(Location {
-                                cylinder,
-                                head,
-                                ordinal,
-                            }),
-                            22 * BYTE_CLOCKS,
+                            State::WritePreamble {
+                                location: Location {
+                                    cylinder,
+                                    head,
+                                    ordinal,
+                                },
+                                length: sector.id.len(),
+                            },
+                            track.encoding.pre_write_gap() as u64 * track.encoding.byte_clocks(),
                         );
                     }
+                } else if let SectorData::Available { deleted, bad_crc } = sector.data {
+                    self.read_byte(
+                        disk.payload(sector).to_vec(),
+                        0,
+                        ReadEnd::Sector { deleted, bad_crc },
+                    );
                 } else {
-                    let (payload, deleted) =
-                        self.disk.as_ref().unwrap().sector(cylinder, head, ordinal);
-                    self.read_byte(payload.to_vec(), 0, ReadEnd::Sector { deleted });
+                    return false;
                 }
             }
             _ => return false,
@@ -583,27 +614,28 @@ impl Wd1793 {
 
     /// Start Read Track or Write Track on the leading edge of index.
     fn start_track(&mut self, write: bool) {
-        if !self.mfm() || self.cylinder >= CYLINDERS {
-            // The raw image can only represent the double-density geometry.
-            self.fail(if write { DELETED_OR_WRITE_FAULT } else { 0 });
-        } else if write && self.protected() {
+        let disk = self.disk.as_ref().unwrap();
+        if !write {
+            if let Some(track) = disk.track(self.cylinder, self.head())
+                && track.encoding == self.encoding()
+            {
+                self.read_byte(disk.read_track(track), 0, ReadEnd::Command);
+            } else {
+                self.finish();
+            }
+        } else if self.protected() {
             self.fail(WRITE_PROTECT);
-        } else if write && self.drq {
+        } else if self.encoding() != Encoding::Mfm || !disk.can_format(self.cylinder) {
+            self.fail(DELETED_OR_WRITE_FAULT);
+        } else if self.drq {
             self.fail(LOST_DATA);
-        } else if write {
+        } else {
             let location = Location {
                 cylinder: self.cylinder,
                 head: self.head(),
                 ordinal: 0,
             };
             self.write_track_byte(location, TrackFormat::new());
-        } else {
-            let bytes = self
-                .disk
-                .as_ref()
-                .unwrap()
-                .read_track(self.cylinder, self.head());
-            self.read_byte(bytes, 0, ReadEnd::Command);
         }
     }
 
@@ -622,25 +654,31 @@ impl Wd1793 {
                     cursor: cursor + 1,
                     end,
                 },
-                BYTE_CLOCKS,
+                self.encoding().byte_clocks(),
             );
         } else {
             self.drq = false;
             match end {
                 ReadEnd::Command => self.finish(),
-                ReadEnd::Sector { deleted } => {
+                ReadEnd::Sector { deleted, bad_crc } => {
                     self.errors &= !DELETED_OR_WRITE_FAULT;
                     if deleted {
                         self.errors |= DELETED_OR_WRITE_FAULT;
                     }
-                    self.end_sector(false, 2 * BYTE_CLOCKS);
+                    let crc_clocks = 2 * self.encoding().byte_clocks();
+                    if bad_crc {
+                        self.errors |= CRC_ERROR;
+                        self.schedule(State::Complete, crc_clocks);
+                    } else {
+                        self.end_sector(false, crc_clocks);
+                    }
                 }
             }
         }
     }
 
-    fn write_sector_byte(&mut self, location: Location, mut bytes: Vec<u8>) {
-        if bytes.len() == SECTOR_BYTES {
+    fn write_sector_byte(&mut self, location: Location, length: usize, mut bytes: Vec<u8>) {
+        if bytes.len() == length {
             self.disk.as_mut().unwrap().write_sector(
                 location.cylinder,
                 location.head,
@@ -651,13 +689,16 @@ impl Wd1793 {
             self.end_sector(true, 0);
         } else {
             bytes.push(self.consume_write_data());
-            self.drq = bytes.len() < SECTOR_BYTES;
-            let delay = if self.drq {
-                BYTE_CLOCKS
-            } else {
-                3 * BYTE_CLOCKS
-            };
-            self.schedule(State::WriteSector { location, bytes }, delay);
+            self.drq = bytes.len() < length;
+            let delay = if self.drq { 1 } else { 3 } * self.encoding().byte_clocks();
+            self.schedule(
+                State::WriteSector {
+                    location,
+                    length,
+                    bytes,
+                },
+                delay,
+            );
         }
     }
 
@@ -674,7 +715,7 @@ impl Wd1793 {
                 self.fail(DELETED_OR_WRITE_FAULT);
             }
         } else {
-            let clocks = track.push(self.consume_write_data()) * BYTE_CLOCKS;
+            let clocks = track.push(self.consume_write_data()) * Encoding::Mfm.byte_clocks();
             self.drq = !track.complete();
             self.schedule(State::WriteTrack { location, track }, clocks);
         }

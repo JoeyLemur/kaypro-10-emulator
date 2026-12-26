@@ -18,7 +18,8 @@ datasheet in `reference/`. U73 is the WD9216 data separator.
 
 The controller advances every eight 4 MHz CPU edges. The model uses the
 1 MHz step intervals of 6, 12, 20, and 30 ms, 30 ms head settling when
-requested, a 200 ms revolution, and a 32 µs MFM byte interval. Index starts
+requested, and a 200 ms revolution. Byte intervals are 32 µs in MFM and
+64 µs in FM. Index starts
 at a deterministic phase with a 2 ms pulse. CPU register side effects
 occur once per bus strobe. A status read acknowledges ordinary INTRQ and
 a data read or write acknowledges DRQ for its respective transfer. The
@@ -27,23 +28,34 @@ write protect on disk writes. The model starts rotation at nominal
 speed, generates decoded bytes in place of the WD9216 signal, and
 applies the interrupt gate as a digital level.
 
-## Supported disk image
+## Supported disk images
 
-`--floppy FILE` mounts a raw 409,600-byte MFM image with 40 cylinders,
-two heads, and ten 512-byte sectors per head. Store the payloads in
-cylinder order, then head order, then ascending sector ID. Head 0 uses
-IDs 0–9 and head 1 uses IDs 10–19. Both heads use zero in the on-disk
-ID side byte. The emulator generates track marks, gaps, and CRCs from
-this geometry. [Kaypro 10 User Guide, disk geometry](https://retronik.silicium.org/DOCUMENTS/Info/Kaypro/NLS%20Kaypro%2010%20User%20Guide%20%28NLS%201983.05%29.pdf#page=43) · [Kaypro double-sided sector IDs](https://heathkit.garlanger.com/periodicals/Stauncher/1989/Staunch-12.pdf#page=3)
+Mount either format with `--floppy FILE`.
+
+| Format | Layout |
+| --- | --- |
+| ImageDisk (`.imd`, case-insensitive) | Single- or double-sided images. The loader preserves track density, sector order, mapped cylinder and head IDs, and sector sizes from 128 to 1,024 bytes. It decodes literal and fill-compressed sectors and retains unavailable, deleted, and bad-CRC flags. |
+| Raw Kaypro MFM | Exactly 409,600 bytes. Store ten 512-byte sectors per head across 40 cylinders and two heads in cylinder, head, then ascending sector-ID order. Head 0 uses IDs 0–9 and head 1 uses IDs 10–19. The on-disk ID side byte is zero on both heads. |
+
+ImageDisk modes 2 and 5 use the drive's 250 kbps reference rate. Modes
+1 and 4 use the same byte timing, as for a 300 kbps capture of 250 kbps
+media on a 360 RPM drive. Mixed sector sizes use the optional size map.
+Tracks must fit in one emulated revolution. The file signature also
+identifies IMD without its extension when the file length differs from
+the fixed raw size. The decoder is implemented from the public-domain
+file format specification. [ImageDisk manual, format specification](https://oldcomputers-ddns.org/public/pub/manuals/imd.pdf#page=29) · [ImageDisk manual, rate translation](https://oldcomputers-ddns.org/public/pub/manuals/imd.pdf#page=13)
+
+The raw geometry follows the Kaypro disk layout. Both loaders generate
+index and address marks and approximate the gaps between sectors.
+[Kaypro 10 User Guide, disk geometry](https://retronik.silicium.org/DOCUMENTS/Info/Kaypro/NLS%20Kaypro%2010%20User%20Guide%20%28NLS%201983.05%29.pdf#page=43) · [Kaypro double-sided sector IDs](https://heathkit.garlanger.com/periodicals/Stauncher/1989/Staunch-12.pdf#page=3)
 
 The command model covers Type I positioning and verification, single and
-multiple Read/Write Sector, Read Address, Read/Write Track, and Force
+multiple Read/Write Sector, Read Address, Read Track, and Force
 Interrupt. Read Track streams the generated layout. Write Track decodes
-the MFM format tokens and commits a complete track if the result fits the
-raw geometry. Writes and deleted-data marks live in the mounted copy in
-memory. The CLI opens the input image read-only and discards changes on
-exit. Other disk geometries, FM, flux images, original sector interleave,
-and intentionally malformed tracks are outside the raw image model.
+the MFM format tokens and commits a complete track on raw media if the
+result fits the raw Kaypro geometry. Sector writes and deleted-data
+marks live in the mounted copy in memory for either format. The CLI
+opens the input image read-only and discards changes on exit.
 
 ## Monitor boot verification
 
@@ -77,7 +89,8 @@ rm "$disk"
 
 At 25 million T-states with the same synthetic image, the monitor also
 completes a 512-byte Read Sector from RAM-resident code, with status
-`$00` at edge 44,472,954. With no image, the first Restore follows the
-same sequence. The drive emits no index pulse, so the monitor times out
-its index poll and reaches the first unmodeled I/O read at port `$87`
-and edge 45,593,972.
+`$00` at edge 44,472,954. Encoding the same image as an IMD with the same
+sector order reproduces both traces byte-for-byte. With no image, the
+first Restore follows the same sequence. The drive emits no index pulse,
+so the monitor times out its index poll and reaches the first unmodeled
+I/O read at port `$87` and edge 45,593,972.

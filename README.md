@@ -22,9 +22,10 @@ provides a digital raster and counts the external wait states.
 [Video notes](docs/video-81-180.md) · [Captured boot trace](docs/traces/81-302-video.csv)
 
 The WD1793 serves one floppy drive and sends DRQ and INTRQ through the
-Z80's HALT-gated NMI circuit. Use `--floppy FILE` to mount a raw 400 KiB
-double-sided Kaypro image. Use `--t-states 21832000` with the synthetic
-image described in the floppy notes to trace the monitor through Read Address.
+Z80's HALT-gated NMI circuit. Use `--floppy FILE` to mount an ImageDisk
+(`.imd`) image or a raw 400 KiB double-sided Kaypro image. Use
+`--t-states 21832000` with the synthetic image described in the floppy notes
+to trace the monitor through Read Address.
 [Floppy notes](docs/floppy-81-180.md) · [Floppy initialization trace](docs/traces/81-302-floppy.csv)
 
 ## CPU core
