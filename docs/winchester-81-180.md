@@ -37,8 +37,8 @@ port. Winchester transfers add zero external CPU wait states.
 
 The WD1002 model runs diagnostics on reset release and on Test
 (`$90`). It implements Restore, Seek, normal Read and Write Sector,
-and Format Track for the stock geometry. SDH's drive field `01` selects
-the installed drive. The monitor uses `$A8–$AB` to select its four heads
+Write Long, and Format Track for the stock geometry. SDH's drive field
+`01` selects the installed drive. The monitor uses `$A8–$AB` to select its four heads
 with 512-byte sectors. Reset discards incomplete transfers and keeps the
 mounted disk and committed guest writes.
 
@@ -51,25 +51,42 @@ of the 17 stock IDs and applies its good/bad block marks. Diagnostics use
 a fixed one-second interval from the manual's one-to-two-second range.
 Seek uses the programmed step rate. Sector I/O uses a fixed 1 ms media
 interval plus any implied seek, and format uses a nominal 3,600 RPM
-revolution. This sector-level model abstracts physical interleave,
-magnetic encoding, ECC and CRC syndromes, and DMA. Long commands report
-an aborted command. [WD1002 command and sector buffer model](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=26)
+revolution. [WD1002 command and sector buffer model](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=26)
 
-The [guest diagnostic results](diagnostics.md#diagnostic-results) include
-full-drive read and format passes and the Write Long gap exposed by
-`HDLOC`.
+Write Long (`$32`, or `$36` for multiple sectors) in ECC mode accepts a
+512-byte payload followed by four host-supplied ECC bytes. DRQ stays
+asserted until all 516 bytes arrive. A later Read Sector checks the
+WD1014 remainder. A mismatch sets `ERR` and the Uncorrectable (`$40`)
+error bit while making the uncorrected payload available to the host.
+The bad ID mark from Format Track is separate and raises Bad Block
+Detect (`$80`). A successful normal write clears the explicit ECC for
+that sector. Format Track clears explicit ECC and applies the supplied
+ID marks. [WD1002 error register](https://www.bitsavers.org/pdf/westernDigital/WD100x/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=22) · [WD1014 check bytes](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=37) · [WD1002-05 data-field decoding parameters](https://github.com/dgesswein/mfm/blob/master/mfm/inc/mfm_decoder.h#L3288-L3297)
+
+Read Long, ECC correction, physical interleave, magnetic encoding, and
+DMA remain outside this sector-level model.
+[Guest diagnostic results](diagnostics.md#diagnostic-results)
 
 ## Disk image
 
-`--hard-disk FILE` mounts a raw 10,653,696-byte image with 306 cylinders,
-four heads, and 17 sectors of 512 bytes each. Store payloads in cylinder,
-head, then ascending sector-ID order. Cylinders, heads, and sector IDs
-all start at zero. The CLI opens the source image read-only. Sector
-writes and format changes affect the mounted copy. Use
-`--save-hard-disk NEWFILE` to export the current sector payloads at the
-end of the run. The export requires a new path and uses the same raw
-layout, which stores sector data only.
+`--hard-disk FILE` mounts either a raw image or a Kaypro saved image
+with sector metadata. Both use 306 cylinders, four heads, and 17 sectors
+of 512 bytes each. Payloads are in cylinder, head, then ascending
+sector-ID order, all starting at zero. The CLI opens the source
+read-only. Sector writes and format changes affect the mounted copy.
 [Kaypro 10 drive geometry and system cylinders](https://www.bitsavers.org/pdf/kaypro/Kaypro_10_Users_Guide_1983.pdf#page=51) · [ST-212 sector geometry](https://community.element14.com/members-area/personalblogs/b/blog/posts/kaypro-10-with-mfm-hard-drive-reader-emulator?pifragment-7298=2)
+
+Use `--save-hard-disk NEWFILE` to export the mounted copy. A disk with
+default sector metadata exports as the original 10,653,696-byte raw
+image. When there are bad ID marks or explicit ECC bytes, the export is
+a single version 1 file with this layout. Use the same `--hard-disk`
+option to remount it.
+
+| Field | Size | Contents |
+| --- | ---: | --- |
+| Header | 8 bytes | ASCII `K10HDD`, a zero byte, and the version byte `$01`. |
+| Payloads | 10,653,696 bytes | The raw layout. |
+| Sector metadata | 104,040 bytes | One five-byte record per sector in payload order. Flag bit 0 is the bad ID mark. Bit 1 indicates an explicit ECC value. The next four bytes hold the check bytes in host transfer order or zero when the flag is clear. The remaining flag bits are zero. |
 
 ## Monitor boot verification
 

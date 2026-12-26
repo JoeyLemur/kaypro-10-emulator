@@ -4,12 +4,13 @@ mod disk;
 
 pub use disk::{IMAGE_BYTES, WinchesterDisk};
 
-use disk::{CYLINDERS, SECTOR_BYTES, SECTORS};
+use disk::{CYLINDERS, ECC_BYTES, SECTOR_BYTES, SECTORS};
 
 const EDGES_PER_MS: u64 = 8_000;
 const DIAGNOSTIC_EDGES: u64 = 1_000 * EDGES_PER_MS;
 const SECTOR_EDGES: u64 = EDGES_PER_MS;
 const REVOLUTION_EDGES: u64 = 8_000_000 / 60;
+const LONG_SECTOR_BYTES: usize = SECTOR_BYTES + ECC_BYTES;
 
 const STATUS_BUSY: u8 = 0x80;
 const STATUS_READY: u8 = 0x40;
@@ -18,6 +19,7 @@ const STATUS_DRQ: u8 = 0x08;
 const STATUS_ERROR: u8 = 0x01;
 
 const ERROR_BAD_BLOCK: u8 = 0x80;
+const ERROR_UNCORRECTABLE: u8 = 0x40;
 const ERROR_ID_NOT_FOUND: u8 = 0x10;
 const ERROR_ABORTED: u8 = 0x04;
 
@@ -43,6 +45,10 @@ impl TaskFile {
     fn uses_512_bytes(&self) -> bool {
         self.sdh & 0x60 == 0x20
     }
+
+    fn ecc_enabled(&self) -> bool {
+        self.sdh & 0x80 != 0
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -53,7 +59,7 @@ struct ReadMode {
 
 #[derive(Clone, Copy)]
 enum Output {
-    Sector { multiple: bool },
+    Sector { multiple: bool, long: bool },
     Format,
 }
 
@@ -84,7 +90,7 @@ pub struct Wd1002 {
     disk: Option<WinchesterDisk>,
     task: TaskFile,
     phase: Phase,
-    buffer: [u8; SECTOR_BYTES],
+    buffer: [u8; LONG_SECTOR_BYTES],
     cylinder: u16,
     step_edges: u64,
     error: u8,
@@ -97,7 +103,7 @@ impl Wd1002 {
             disk: None,
             task: TaskFile::default(),
             phase: Phase::Reset,
-            buffer: [0; SECTOR_BYTES],
+            buffer: [0; LONG_SECTOR_BYTES],
             cylinder: 0,
             step_edges: Self::step_rate(0),
             error: 0,
@@ -275,10 +281,11 @@ impl Wd1002 {
                     interrupt_after_drain: command & 8 != 0,
                 },
             ),
-            0x30 | 0x34 => self.start_write(
+            0x30 | 0x32 | 0x34 | 0x36 => self.start_write(
                 now,
                 Output::Sector {
                     multiple: command & 4 != 0,
+                    long: command & 2 != 0,
                 },
             ),
             0x50 => self.start_write(now, Output::Format),
@@ -338,12 +345,17 @@ impl Wd1002 {
     }
 
     /// A successful read releases BUSY and holds DRQ until the sector is drained.
-    fn load_read_buffer(&mut self, mode: ReadMode) {
+    fn load_read_buffer(&mut self, mut mode: ReadMode) {
         match self.checked_sector() {
             Ok(index) => {
                 self.cylinder = self.task.cylinder;
-                self.buffer
-                    .copy_from_slice(self.disk.as_ref().unwrap().sector(index));
+                let disk = self.disk.as_ref().unwrap();
+                self.buffer[..SECTOR_BYTES].copy_from_slice(disk.sector(index));
+                if disk.has_ecc_error(index) {
+                    // Terminate the command with the uncorrected sector in the buffer.
+                    self.error = ERROR_UNCORRECTABLE;
+                    mode.multiple = false;
+                }
                 self.phase = Phase::Drain { mode, cursor: 0 };
                 self.intrq = !mode.interrupt_after_drain;
             }
@@ -373,6 +385,7 @@ impl Wd1002 {
     /// Assert DRQ immediately for a write/format and wait for the full buffer.
     fn start_write(&mut self, now: u64, output: Output) {
         let valid = match output {
+            Output::Sector { long: true, .. } if !self.task.ecc_enabled() => Err(ERROR_ABORTED),
             Output::Sector { .. } => self.checked_sector(),
             Output::Format if self.task.count == SECTORS => self.data_index(0),
             Output::Format => Err(ERROR_ABORTED),
@@ -388,7 +401,12 @@ impl Wd1002 {
             return;
         };
         self.buffer[cursor] = data;
-        if cursor + 1 == SECTOR_BYTES {
+        let length = if matches!(output, Output::Sector { long: true, .. }) {
+            LONG_SECTOR_BYTES
+        } else {
+            SECTOR_BYTES
+        };
+        if cursor + 1 == length {
             let media_edges = match output {
                 Output::Sector { .. } => SECTOR_EDGES,
                 Output::Format => REVOLUTION_EDGES,
@@ -408,15 +426,17 @@ impl Wd1002 {
 
     fn commit_write(&mut self, now: u64, output: Output) {
         self.cylinder = self.task.cylinder;
+        let (payload, check_bytes) = self.buffer.split_first_chunk::<SECTOR_BYTES>().unwrap();
         match output {
-            Output::Sector { multiple } => {
+            Output::Sector { multiple, long } => {
                 let index = self
                     .checked_sector()
                     .expect("write accepted for a valid sector");
+                let ecc = long.then(|| check_bytes.try_into().unwrap());
                 self.disk
                     .as_mut()
                     .unwrap()
-                    .write_sector(index, &self.buffer);
+                    .write_sector(index, payload, ecc);
                 if multiple && self.next_sector() {
                     self.start_write(now, output);
                 } else {
@@ -427,12 +447,7 @@ impl Wd1002 {
                 let first = self
                     .data_index(0)
                     .expect("format accepted for a valid track");
-                if self
-                    .disk
-                    .as_mut()
-                    .unwrap()
-                    .format_track(first, &self.buffer)
-                {
+                if self.disk.as_mut().unwrap().format_track(first, payload) {
                     self.task.count = 0;
                     self.complete(0);
                 } else {

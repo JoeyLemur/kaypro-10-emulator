@@ -17,7 +17,7 @@ use kayproemu::winchester::WinchesterDisk;
 const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen]\n\
 Run a headless boot. --t-states defaults to 2500000.\n\
 Floppy images may be TeleDisk (.td0), ImageDisk (.imd), or raw 400 KiB Kaypro media. --floppy-at sets the insertion T-state (default 0).\n\
-Hard disk images are raw 10 MB Kaypro Winchester media. --save-hard-disk exports the mounted payloads to a new file.\n\
+Hard disk images may be raw 10 MB Kaypro Winchester media or saved images with sector metadata. --save-hard-disk exports the mounted disk to a new file.\n\
 Repeat --keyboard-byte to queue keyboard bytes in hexadecimal. --keyboard-at sets the T-state for subsequent bytes (default 0).\n\
 Use --screen to print the final video text display after the full budget.\n\
 The default trace shows reset, initial memory transfers, and I/O through the first unmodeled I/O read.";
@@ -213,7 +213,7 @@ fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     if let Some(path) = options.save_hard_disk {
         let disk = machine.winchester().disk().expect("validated disk option");
         File::create_new(&path)
-            .and_then(|mut file| file.write_all(disk.as_bytes()))
+            .and_then(|file| disk.write_image(file))
             .map_err(|error| {
                 io::Error::new(error.kind(), format!("{}: {error}", path.display()))
             })?;

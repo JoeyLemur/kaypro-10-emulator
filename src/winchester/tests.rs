@@ -125,6 +125,86 @@ fn multiple_write_commits_each_full_sector_and_stops_at_the_missing_id() {
 }
 
 #[test]
+fn write_long_commits_payload_and_bad_ecc_only_after_all_516_bytes() {
+    let mut controller = controller(vec![0x4d; IMAGE_BYTES]);
+    let mut now = DIAGNOSTIC_EDGES;
+    let payload = [0x6d; SECTOR_BYTES];
+    let bad_ecc = [0, 1, 1, 1];
+
+    controller.write_register(7, 0x32, now);
+    for byte in payload.into_iter().chain(bad_ecc[..3].iter().copied()) {
+        controller.write_register(0, byte, now);
+    }
+    assert_eq!(controller.status(), READY | STATUS_DRQ);
+    assert_eq!(controller.disk().unwrap().as_bytes()[0], 0x4d);
+    controller.write_register(0, bad_ecc[3], now);
+    assert_eq!(controller.status(), STATUS_BUSY);
+    assert_eq!(controller.disk().unwrap().as_bytes()[0], 0x4d);
+    now = advance_busy(&mut controller);
+    assert_eq!(controller.status(), READY);
+    assert!(controller.intrq());
+    assert_eq!(controller.disk().unwrap().sector(0), payload);
+
+    let mut saved = Vec::new();
+    controller.disk().unwrap().write_image(&mut saved).unwrap();
+    let remounted = WinchesterDisk::read_image(saved.as_slice()).unwrap();
+    let mut saved_again = Vec::new();
+    remounted.write_image(&mut saved_again).unwrap();
+    assert!(saved == saved_again);
+    controller.insert_disk(remounted);
+    controller.write_register(7, 0x20, now);
+    now = advance_busy(&mut controller);
+    assert_eq!(controller.status(), READY | STATUS_DRQ | STATUS_ERROR);
+    assert_eq!(controller.read_register(1, now), ERROR_UNCORRECTABLE);
+    assert_eq!(controller.read_register(0, now), payload[0]);
+
+    // The data field can be repaired by a normal write despite its bad ECC.
+    controller.write_register(7, 0x30, now);
+    for byte in payload {
+        controller.write_register(0, byte, now);
+    }
+    now = advance_busy(&mut controller);
+    controller.write_register(7, 0x20, now);
+    advance_busy(&mut controller);
+    assert_eq!(controller.status(), READY | STATUS_DRQ);
+    saved.clear();
+    controller.disk().unwrap().write_image(&mut saved).unwrap();
+    assert_eq!(saved.len(), IMAGE_BYTES);
+}
+
+#[test]
+fn multiple_write_long_checks_good_ecc_and_discards_partial_sector_on_reset() {
+    let mut controller = controller(vec![0x4d; IMAGE_BYTES]);
+    let mut now = DIAGNOSTIC_EDGES;
+    controller.write_register(2, 2, now);
+    controller.write_register(7, 0x36, now);
+    // Independent polynomial division over A1 F8 and 512 zero bytes.
+    for byte in [0; SECTOR_BYTES]
+        .into_iter()
+        .chain([0x15, 0xcf, 0xe3, 0xa9])
+    {
+        controller.write_register(0, byte, now);
+    }
+    now = advance_busy(&mut controller);
+    assert_eq!(controller.status(), READY | STATUS_DRQ);
+    assert_eq!(controller.read_register(2, now), 1);
+    assert_eq!(controller.read_register(3, now), 1);
+    for _ in 0..SECTOR_BYTES {
+        controller.write_register(0, 0xa5, now);
+    }
+    controller.set_reset(true, now);
+    controller.set_reset(false, now);
+    now = advance_busy(&mut controller);
+    assert_eq!(controller.disk().unwrap().sector(1)[0], 0x4d);
+
+    controller.write_register(6, SELECT_512, now);
+    controller.write_register(7, 0x20, now);
+    now = advance_busy(&mut controller);
+    assert_eq!(controller.status(), READY | STATUS_DRQ);
+    assert_eq!(controller.read_register(0, now), 0);
+}
+
+#[test]
 fn multiple_read_interrupts_after_the_last_buffer_drains() {
     let mut image = vec![0x62; IMAGE_BYTES];
     image[..SECTOR_BYTES].fill(0x39);
@@ -151,6 +231,11 @@ fn multiple_read_interrupts_after_the_last_buffer_drains() {
 #[test]
 fn format_validates_all_descriptors_before_zeroing_the_track() {
     let mut controller = controller(vec![0xac; IMAGE_BYTES]);
+    controller
+        .disk
+        .as_mut()
+        .unwrap()
+        .write_sector(0, &[0xac; SECTOR_BYTES], Some([0; ECC_BYTES]));
     let mut descriptors = [0; SECTOR_BYTES];
     for (id, pair) in (0..SECTORS).rev().zip(descriptors.as_chunks_mut::<2>().0) {
         pair[0] = if id == 2 { 0x80 } else { 0 };
@@ -170,16 +255,21 @@ fn format_validates_all_descriptors_before_zeroing_the_track() {
         if valid {
             assert_eq!(controller.status(), READY);
             assert_eq!(sector, 0);
+            assert!(!controller.disk().unwrap().has_ecc_error(0));
             assert_eq!(controller.read_register(2, now), 0);
         } else {
             assert_eq!(controller.status(), READY | STATUS_ERROR);
             assert_eq!(sector, 0xac);
+            assert!(controller.disk().unwrap().has_ecc_error(0));
         }
     }
     assert_eq!(
         controller.disk().unwrap().as_bytes()[17 * SECTOR_BYTES],
         0xac
     );
+    let mut saved = Vec::new();
+    controller.disk().unwrap().write_image(&mut saved).unwrap();
+    controller.insert_disk(WinchesterDisk::read_image(saved.as_slice()).unwrap());
     controller.write_register(3, 2, now);
     controller.write_register(7, 0x20, now);
     let now = advance_busy(&mut controller);

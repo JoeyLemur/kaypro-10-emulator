@@ -65,34 +65,61 @@ and the exported Winchester payloads matched the input image exactly.
 
 ## Diagnostic results
 
-These runs used emulator revision `eaa024c`, the baseline ROM pair,
-CP/M 2.2H, and a fresh copy of the diskette 1 reload Winchester for each
-program. The floppy was inserted after the Winchester boot.
-`K10CPM-2.2H` is the version marker.
+These runs used the baseline ROM pair, CP/M 2.2H, and scratch copies
+of the diskette 1 reload Winchester. The floppy was inserted after the
+Winchester boot. `K10CPM-2.2H` is the version marker. The directory,
+format, and system rewrite results come from revision `eaa024c`.
 
 | Program | Input and result |
 | --- | --- |
 | `CHECK.COM` | **Passed.** [Full-drive read check](#run-the-winchester-read-check). |
 | `D.COM` | **Passed.** `C:D C:` listed eight files occupying 74 KiB and reported 316 KiB free and 56 unused directory entries. |
-| `BADLIM.COM` | **Passed on clean media and with a seeded fault.** `C:BADLIM` on drive `B` with one soft-error pass reported zero bad blocks on clean media and wrote a lockout directory entry in user area 15 on the seeded copy. |
+| `BADLIM.COM` | **Passed.** Drive `B:` reported zero bad allocation blocks on clean media and three after remounting the track marked by `HDLOC`. `BADLIM` wrote a lockout directory entry in user area 15. |
 | `FORMAT.COM` | **Passed.** `C:FORMAT` reached the next-pass prompt after [full certification](#run-full-certification-on-a-scratch-copy). |
-| `HDLOC.COM` | **Failed to mark a track.** `C:HDLOC` accepted `305,3` and displayed `Marked bad`. The controller returned ERR on all 17 Write Long (`$32`) commands. A subsequent `CHECK` of the same track in the same emulator run read all 17 sectors without errors. |
+| `HDLOC.COM` | **Passed.** `C:HDLOC` marked cylinder 200, head 2 using 17 completed Write Long (`$32`) commands of 516 bytes each. After export and remount, `CHECK` reported an uncorrectable error for every sector on that track. |
 | `PUTSYS.COM` | **Passed.** `C:PUTSYS` wrote 34 sectors on cylinder 0, heads 0 and 1, and returned to the CP/M prompt. Its payloads matched the existing system sectors. |
 | `PUTOVL.COM` | **Passed.** `C:PUTOVL` wrote 34 sectors on cylinder 0, heads 2 and 3, and returned to the prompt. A cold boot of the image exported after running `PUTSYS` and `PUTOVL` reached `A0>`. |
 
-For `BADLIM`, send `B` at T-state 95,000,000, then Return at 104,000,000
-and 112,000,000 after launching the program at 66,000,000. The first
-Return selects one pass and the second starts the scan. For `HDLOC`,
-send `305,3` at 95,000,000 and an empty line at 112,000,000 to exit.
-Run these programs on scratch media. `HDLOC`, `FORMAT`, `PUTSYS`, and
-`PUTOVL` can change disk contents.
+## Verify that sector errors survive remount
 
-The `BADLIM` fault was seeded through Format Track (`$50`) on a separate
-scratch disk. The descriptor for cylinder 200, head 2, sector 5 carried
-the `$80` bad-block flag. During the scan, that sector returned ERR and
-`BADLIM` reported one bad allocation block with no damaged files. The
-clean run left the Winchester payloads unchanged.
-[WD1002-HDO format descriptors](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=32)
+Use the `cpm_keys` and `kaypro_diag` functions above. `200,2` selects a
+data track on the CP/M `B:` volume. Start with a fresh scratch copy and
+remount the file produced by `--save-hard-disk`.
+
+```sh
+scratch=$(mktemp -d)
+cp "$cpm_disk" "$scratch/clean.hd"
+cpm_disk="$scratch/clean.hd" kaypro_diag \
+  --keyboard-at 66000000 $(cpm_keys 'C:HDLOC') \
+  --keyboard-at 95000000 $(cpm_keys '200,2') \
+  --keyboard-at 112000000 $(cpm_keys '') \
+  --t-states 155000000 --screen --save-hard-disk "$scratch/marked.hd"
+
+cpm_disk="$scratch/marked.hd" kaypro_diag \
+  --keyboard-at 66000000 $(cpm_keys 'C:CHECK') \
+  --keyboard-at 86000000 $(cpm_keys '1,1') \
+  --keyboard-at 92000000 $(cpm_keys '2,2') \
+  --keyboard-at 98000000 $(cpm_keys '200,200') \
+  --t-states 125000000 --screen
+
+cpm_disk="$scratch/marked.hd" kaypro_diag \
+  --keyboard-at 66000000 $(cpm_keys 'C:BADLIM') \
+  --keyboard-at 95000000 $(cpm_keys 'B') \
+  --keyboard-at 104000000 $(cpm_keys '') \
+  --keyboard-at 112000000 $(cpm_keys '') \
+  --t-states 720000000 --screen --save-hard-disk "$scratch/locked.hd"
+```
+
+`HDLOC` wrote check bytes `$00 $01 $01 $01` on each sector. On remount,
+`CHECK` retried every read and reported `(unc)` for sectors 0 through 16.
+`BADLIM` reported three bad CP/M allocation blocks and no damaged files.
+Repeating `CHECK` on `locked.hd` found the same 17 sector errors. The
+lockout allocation and the check bytes survived the second export.
+
+A separate test used Format Track (`$50`) to set the bad ID mark on
+cylinder 200, head 2, sector 5. After export and remount, `CHECK` reported
+`(bbd)` on that sector. Format Track marks and Write Long check bytes both
+survive in the [saved image](winchester-81-180.md#disk-image).
 
 ## Run full certification on a scratch copy
 
@@ -117,21 +144,3 @@ Sector and 11 Read Sector commands per sector. Each of the 228,888
 writes transferred 512 bytes. The read checks polled controller status.
 The trace had zero ERR responses, and the exported scratch image was
 filled with `$E5`.
-
-## Remaining Winchester work
-
-`HDLOC` uses a 516-byte transfer containing a 512-byte payload and four
-host-supplied ECC bytes. Implement the WD1002-HDO Long transfer and its
-effect on ensuing reads. Treat the controller status and a follow-up
-read as the test for `HDLOC`; its console message alone indicates only
-that the utility finished issuing commands.
-[WD1002-HDO command table](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=26) · [Write Long and ECC](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=37)
-
-The raw export contains sector payloads only. After export and remount,
-`CHECK` read all 17 sectors of the seeded track successfully, including
-the sector that reported ERR before export. The CP/M lockout directory
-entry survived as sector data. Preserving controller bad-sector marks
-and future ECC fields across reloads needs a representation for that
-metadata. Diagnostic passes cover the sector-level model. Physical
-interleave, magnetic timing, and ECC correction remain outside that
-coverage.

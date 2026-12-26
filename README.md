@@ -28,9 +28,9 @@ ImageDisk (`.imd`), or raw 400 KiB double-sided Kaypro media. Use
 to trace the monitor through Read Address.
 [Floppy notes](docs/floppy-81-180.md) · [Floppy initialization trace](docs/traces/81-302-floppy.csv)
 
-Use `--hard-disk FILE` to mount a raw Kaypro 10 Winchester image. The
-WD1002-HDO serves the monitor through the buffered task file at ports
-`$80–$87`. The Winchester notes include the raw geometry and a
+Use `--hard-disk FILE` to mount a raw or metadata-bearing Kaypro 10
+Winchester image. The WD1002-HDO serves the monitor through the buffered
+task file at ports `$80–$87`. The Winchester notes include the raw geometry and a
 reproducible monitor run with a synthetic disk.
 [Winchester notes](docs/winchester-81-180.md) · [Winchester initialization trace](docs/traces/81-302-winchester.csv)
 
