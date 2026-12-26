@@ -1,6 +1,8 @@
-//! Hardware emulation for the Kaypro 10, starting with its CPU and bus pins.
+//! Hardware emulation for the Kaypro 10.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod cpu;
+pub mod machine;
+pub mod rom;
