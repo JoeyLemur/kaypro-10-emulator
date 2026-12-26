@@ -1,0 +1,10 @@
+[package]
+name = "kayproemu"
+version = "0.1.0"
+edition = "2024"
+description = "Kaypro 10 emulator"
+publish = false
+
+[dependencies]
+# Timing tests qualify this release's pin behavior.
+emu198x-zilog-z80 = "=0.9.4"
