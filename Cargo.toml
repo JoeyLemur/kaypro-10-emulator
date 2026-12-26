@@ -5,6 +5,10 @@ edition = "2024"
 description = "Kaypro 10 emulator"
 publish = false
 
+[features]
+gui = ["dep:sdl3"]
+
 [dependencies]
 # Timing tests qualify this release's pin behavior.
 emu198x-zilog-z80 = "=0.9.4"
+sdl3 = { version = "=0.24.0", optional = true, features = ["use-pkg-config"] }

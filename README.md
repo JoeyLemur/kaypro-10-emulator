@@ -1,8 +1,22 @@
 # Kaypro 10 emulator
 
-A Rust emulator for the Kaypro 10. The desktop frontend will use SDL3, with
-Apple Silicon macOS as the initial development host and Intel macOS, Windows,
-and Linux as additional targets. [SDL3 platform support](https://wiki.libsdl.org/SDL3/README-platforms)
+A Rust emulator for the Kaypro 10. The SDL3 frontend runs on macOS.
+Windows and Linux are additional target platforms.
+[SDL3 platform support](https://wiki.libsdl.org/SDL3/README-platforms)
+
+## Run the SDL3 frontend on macOS
+
+```sh
+brew install sdl3 pkgconf
+cargo run --release --locked --features gui -- --gui \
+  --boot-rom roms/81-302.u42 --character-rom roms/81-187.u31 \
+  --hard-disk /path/to/cpm2h.hd
+```
+
+Resize the high-DPI window to scale the 6545 display. Use the keyboard
+in the window to enter CP/M commands. The bottom status bar shows reads
+and writes for the floppy and Winchester. The [SDL3 frontend guide](docs/sdl3-frontend.md)
+covers both monitor ROMs, keyboard controls, and scratch disks.
 
 ## Run the headless boot trace
 

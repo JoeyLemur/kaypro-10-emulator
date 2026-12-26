@@ -209,29 +209,54 @@ impl Video {
             ..RasterSample::default()
         };
         if let Some(column) = display_column.filter(|&c| c < timing.columns && row < timing.rows) {
-            let address = self.scan_address(row, column);
-            let cell = usize::from(address) & (VIDEO_PLANE_SIZE - 1);
-            let attribute = self.attributes()[cell];
-            let mut dots = self.glyph_row(self.characters()[cell], raster);
-            if attribute & 0x04 != 0 && self.frame & 32 != 0 {
-                dots = 0;
-            }
-            if attribute & 0x08 != 0 && raster & 0x0f == 15 {
-                dots = 0xff;
-            }
-            let cursor = self
-                .column
-                .checked_sub(u16::from(mode & 0x20 != 0))
-                .is_some_and(|c| self.scan_address(row, c) == self.register_pair(14))
-                && self.cursor_visible(raster);
-            if (attribute & 1 != 0) ^ cursor {
-                dots = !dots;
-            }
-            sample.dots = dots;
+            (sample.dots, sample.half_intensity) =
+                self.displayed_dots(row, raster, column, self.column);
             sample.display_enabled = true;
-            sample.half_intensity = attribute & 0x02 != 0;
         }
         sample
+    }
+
+    /// Visit the visible raster at the current video state without advancing it.
+    ///
+    /// The callback receives the scan line, character column, eight dot bits
+    /// and half-intensity flag. Positions are relative to the active image.
+    pub fn visit_display(&self, mut visit: impl FnMut(u16, u16, u8, bool)) {
+        if self.in_reset {
+            return;
+        }
+        let timing = self.timing();
+        let skew = u16::from(self.registers[8] & 0x10 != 0);
+        let width = timing.columns.min(timing.line_clocks.saturating_sub(skew));
+        let height = (timing.rows * timing.character_height).min(timing.frame_lines);
+        for line in 0..height {
+            let row = line / timing.character_height;
+            let raster = (line % timing.character_height) as u8;
+            for column in 0..width {
+                let (dots, half) = self.displayed_dots(row, raster, column, column + skew);
+                visit(line, column, dots, half);
+            }
+        }
+    }
+
+    /// Resolve the character, video attributes and cursor for one visible cell.
+    fn displayed_dots(&self, row: u16, raster: u8, column: u16, beam_column: u16) -> (u8, bool) {
+        let cell = usize::from(self.scan_address(row, column)) & (VIDEO_PLANE_SIZE - 1);
+        let attribute = self.attributes()[cell];
+        let mut dots = self.glyph_row(self.characters()[cell], raster);
+        if attribute & 0x04 != 0 && self.frame & 32 != 0 {
+            dots = 0;
+        }
+        if attribute & 0x08 != 0 && raster & 0x0f == 15 {
+            dots = 0xff;
+        }
+        let cursor = beam_column
+            .checked_sub(u16::from(self.registers[8] & 0x20 != 0))
+            .is_some_and(|c| self.scan_address(row, c) == self.register_pair(14))
+            && self.cursor_visible(raster);
+        if (attribute & 1 != 0) ^ cursor {
+            dots = !dots;
+        }
+        (dots, attribute & 0x02 != 0)
     }
 
     /// Latch the result of a CPU read on the falling edge of the board's phi2.
@@ -518,6 +543,14 @@ mod tests {
         assert!(sample.display_enabled);
         assert_eq!(sample.dots, !0x42);
         assert!(sample.half_intensity);
+        let mut first_cell = None;
+        let mut visible_cells = 0;
+        video.visit_display(|line, column, dots, half| {
+            first_cell.get_or_insert((line, column, dots, half));
+            visible_cells += 1;
+        });
+        assert_eq!(first_cell, Some((0, 0, sample.dots, sample.half_intensity)));
+        assert_eq!(visible_cells, 12 * 16);
 
         for _ in 4..32 {
             video.tick(false);
@@ -534,6 +567,7 @@ mod tests {
         assert_eq!(video.read_port(0x1c) & VERTICAL_BLANK, 0);
         video.reset();
         assert_eq!(video.raster(), RasterSample::default());
+        video.visit_display(|_, _, _, _| panic!("reset blanks the display"));
         assert_eq!(video.timing().columns, 12);
         assert_eq!(video.characters()[0], 0x81);
         assert_eq!(video.attributes()[0], 3);

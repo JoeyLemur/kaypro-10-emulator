@@ -1,18 +1,24 @@
 # Third-party notices
 
-The CPU core is a Cargo dependency. Cargo.lock records the exact releases and
-registry checksums. The CPU adapter and the timing programs in this repository
-were written for Kayproemu.
+The CPU core and optional SDL3 bindings are Cargo dependencies. Cargo.lock
+records the exact releases and registry checksums. The CPU adapter, timing
+programs and SDL3 frontend were written for Kayproemu.
 
 | Crates | Published license |
 | --- | --- |
 | `emu198x-zilog-z80` 0.9.4 | MIT OR Apache-2.0 |
 | `serde`, `serde_core`, `serde_derive`, `proc-macro2`, `quote`, `syn` | MIT OR Apache-2.0 |
 | `unicode-ident` | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| `sdl3` 0.24.0 | MIT |
+| `sdl3-sys` and system SDL3 | Zlib |
+| `bitflags`, `libc`, `pkg-config`, `vcpkg` | MIT OR Apache-2.0 |
 
 Kayproemu uses the MIT option for the CPU core. The source revision for the
 published crate is `90323c8d63f51eb7af7ba102ec51cd227efbba41`.
 [Pinned upstream source and license files](https://github.com/emu198x/zilog-z80/tree/90323c8d63f51eb7af7ba102ec51cd227efbba41)
+
+The macOS frontend links to the SDL3 installation reported by pkg-config.
+[Rust SDL3 binding license](https://docs.rs/crate/sdl3/0.24.0) · [SDL license](https://www.libsdl.org/license.php)
 
 Collect the applicable license texts and notices from the locked dependency
 sources when packaging an emulator release. Treat reference manuals, firmware,

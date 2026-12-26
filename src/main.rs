@@ -1,4 +1,7 @@
-//! Headless boot trace and console snapshot for the Kaypro 10.
+//! Command-line entry point for the Kaypro 10 emulator.
+
+#[cfg(feature = "gui")]
+mod frontend;
 
 use std::env;
 use std::ffi::OsString;
@@ -14,8 +17,9 @@ use kayproemu::serial::SerialPort;
 use kayproemu::video::Video;
 use kayproemu::winchester::WinchesterDisk;
 
-const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen]\n\
+const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen | --gui]\n\
 Run a headless boot. --t-states defaults to 2500000.\n\
+Use --gui for the SDL3 window. Build with Cargo's gui feature.\n\
 An 8 KiB boot ROM selects the Universal board. A 4 KiB boot ROM selects the original board.\n\
 Floppy images may be TeleDisk (.td0), ImageDisk (.imd), or raw 400 KiB Kaypro media. --floppy-at sets the insertion T-state (default 0).\n\
 Hard disk images may be raw 10 MB Kaypro Winchester media or saved images with sector metadata. --save-hard-disk exports the mounted disk to a new file.\n\
@@ -71,7 +75,15 @@ struct Options {
     save_hard_disk: Option<PathBuf>,
     keyboard: Vec<KeyboardInput>,
     edge_budget: u64,
-    screen: bool,
+    mode: RunMode,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RunMode {
+    #[default]
+    Trace,
+    Screen,
+    Gui,
 }
 
 impl Options {
@@ -86,7 +98,7 @@ impl Options {
         let mut keyboard = Vec::new();
         let mut keyboard_edge = 0;
         let mut t_states = None;
-        let mut screen = false;
+        let mut mode = RunMode::Trace;
         while let Some(option) = arguments.next() {
             let flag = option.to_string_lossy();
             match flag.as_ref() {
@@ -133,7 +145,8 @@ impl Options {
                         .ok_or_else(|| argument_error("--t-states needs a positive integer"))?;
                     t_states = Some(count);
                 }
-                "--screen" if !screen => screen = true,
+                "--screen" if mode == RunMode::Trace => mode = RunMode::Screen,
+                "--gui" if mode == RunMode::Trace => mode = RunMode::Gui,
                 _ => return Err(argument_error(format!("unexpected option '{flag}'"))),
             }
         }
@@ -142,6 +155,14 @@ impl Options {
         }
         if floppy_edge.is_some() && floppy.is_none() {
             return Err(argument_error("--floppy-at needs --floppy"));
+        }
+        if mode == RunMode::Gui {
+            if !cfg!(feature = "gui") {
+                return Err(argument_error("--gui needs a build with --features gui"));
+            }
+            if t_states.is_some() {
+                return Err(argument_error("--t-states applies to headless runs"));
+            }
         }
         // Keep the order of bytes scheduled for the same edge.
         keyboard.sort_by_key(|input| input.edge);
@@ -159,7 +180,7 @@ impl Options {
             save_hard_disk,
             keyboard,
             edge_budget,
-            screen,
+            mode,
         })
     }
 }
@@ -188,7 +209,7 @@ fn argument_error(message: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{message}\n{USAGE}"))
 }
 
-/// Run the trace with ROMs selected at launch.
+/// Run the selected frontend with the same ROM, disk and input options.
 fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     let options = Options::parse(arguments)?;
     let roms = RomImages::load(options.boot_rom, options.character_rom)?;
@@ -201,16 +222,24 @@ fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     if let Some(path) = options.hard_disk {
         machine.insert_hard_disk(WinchesterDisk::load(path)?);
     }
-    let mut output = BufWriter::new(io::stdout().lock());
-    if options.screen {
-        for _ in 0..options.edge_budget {
-            input.tick(&mut machine);
+    match options.mode {
+        #[cfg(feature = "gui")]
+        RunMode::Gui => frontend::run(&mut machine, &mut input)?,
+        #[cfg(not(feature = "gui"))]
+        RunMode::Gui => unreachable!("validated GUI option"),
+        mode => {
+            let mut output = BufWriter::new(io::stdout().lock());
+            if mode == RunMode::Screen {
+                for _ in 0..options.edge_budget {
+                    input.tick(&mut machine);
+                }
+                write_screen(&mut output, machine.video())?;
+            } else {
+                trace_boot(&mut machine, options.edge_budget, &mut input, &mut output)?;
+            }
+            output.flush()?;
         }
-        write_screen(&mut output, machine.video())?;
-    } else {
-        trace_boot(&mut machine, options.edge_budget, &mut input, &mut output)?;
     }
-    output.flush()?;
     if let Some(path) = options.save_hard_disk {
         let disk = machine.winchester().disk().expect("validated disk option");
         File::create_new(&path)
