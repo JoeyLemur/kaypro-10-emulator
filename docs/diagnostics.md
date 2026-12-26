@@ -30,7 +30,7 @@ kaypro_diag() {
     --boot-rom roms/81-302.u42 \
     --character-rom roms/81-187.u31 \
     --hard-disk "$cpm_disk" \
-    --floppy disks/k10hdiag.img --floppy-at 65000000 "$@"
+    --floppy "${diag_floppy:-disks/k10hdiag.img}" --floppy-at 65000000 "$@"
 }
 
 kaypro_diag --keyboard-at 66000000 $(cpm_keys 'DIR C:') \
@@ -67,8 +67,7 @@ and the exported Winchester payloads matched the input image exactly.
 
 These runs used the baseline ROM pair, CP/M 2.2H, and scratch copies
 of the diskette 1 reload Winchester. The floppy was inserted after the
-Winchester boot. `K10CPM-2.2H` is the version marker. The directory,
-format, and system rewrite results come from revision `eaa024c`.
+Winchester boot. `K10CPM-2.2H` is the version marker.
 
 | Program | Input and result |
 | --- | --- |
@@ -121,6 +120,11 @@ cylinder 200, head 2, sector 5. After export and remount, `CHECK` reported
 `(bbd)` on that sector. Format Track marks and Write Long check bytes both
 survive in the [saved image](winchester-81-180.md#disk-image).
 
+With a five-bit burst seeded in the payload of that sector and its
+original ECC bytes retained, `CHECK` reported `(cor)`. The status trace
+showed `CORR` and no `ERR` on the corrected read. A Read Long regression
+test verifies that the stored bytes remain available for diagnosis.
+
 ## Run full certification on a scratch copy
 
 `FORMAT` overwrites the Winchester system area and data. Copy the
@@ -144,3 +148,50 @@ Sector and 11 Read Sector commands per sector. Each of the 228,888
 writes transferred 512 bytes. The read checks polled controller status.
 The trace had zero ERR responses, and the exported scratch image was
 filled with `$E5`.
+
+## Run `HDFMTN` from `k10udiag.zip`
+
+The local `disks/k10udiag.img` data floppy contains all 15 files from
+`disks/k10udiag.zip` in CP/M user area 0. Its SHA-256 is
+`d3e70ea01ebbd63aa98b14f112c8c6d27daa9562cdbb5ab912645d3f22d16c5d`.
+Use a separate scratch Winchester. A full `HDFMTN` format overwrites its
+system area and data.
+
+```sh
+scratch=$(mktemp -d)
+cp "$cpm_disk" "$scratch/format.hd"
+diag_floppy=disks/k10udiag.img cpm_disk="$scratch/format.hd" kaypro_diag \
+  --keyboard-at 66000000 $(cpm_keys 'C:HDFMTN -M-F-A-Q-E') \
+  --t-states 6500000000 --screen \
+  --save-hard-disk "$scratch/formatted.hd"
+```
+
+Quick format reached cylinder 305, head 3 with status `0000` and zero
+defects. It formatted all 1,224 tracks in the standard 512-byte layout
+and wrote the defect map. The [CP/M 2.2H reload](cpm-boot.md) completed
+diskette 1 onto the exported image. The restored Winchester cold-booted
+to `A0>`.
+
+Run one surface certification pass on a fresh scratch copy. The
+certifier tests 32 sectors of 256 bytes per track before restoring the
+17-sector layout.
+
+```sh
+scratch=$(mktemp -d)
+cp "$cpm_disk" "$scratch/format.hd"
+diag_floppy=disks/k10udiag.img cpm_disk="$scratch/format.hd" kaypro_diag \
+  --keyboard-at 66000000 $(cpm_keys 'C:HDFMTN -M-F-A-R1-E') \
+  --t-states 26200000000 --screen \
+  --save-hard-disk "$scratch/certified.hd"
+```
+
+The full pass reached cylinder 305, head 3 and returned status `0000`
+with zero defects and 24 spares remaining. The task-file trace recorded
+format operations in both layouts on all 1,224 tracks and successful
+reads and writes at all 39,168 temporary 256-byte sector addresses
+and all 20,808 standard 512-byte sector addresses. It recorded zero
+ERR responses. The certified export matched the quick-format export
+byte for byte and cold-booted to `A0>` after the CP/M diskette 1 reload.
+
+The same archive's Disk Exerciser (`TEST.COM`) checks for monitor
+version 2.00 or later and exits at launch with the 1.9E baseline.

@@ -36,57 +36,72 @@ port. Winchester transfers add zero external CPU wait states.
 | `$87` | Status | Command |
 
 The WD1002 model runs diagnostics on reset release and on Test
-(`$90`). It implements Restore, Seek, normal Read and Write Sector,
-Write Long, and Format Track for the stock geometry. SDH's drive field
-`01` selects the installed drive. The monitor uses `$A8–$AB` to select its four heads
+(`$90`). A successful self-test returns `$01` in the error register with
+`ERR` clear. The model implements Restore, Seek, Read and Write Sector,
+Read and Write Long, and Format Track. SDH's drive field `01` selects
+the installed drive. The monitor uses `$A8–$AB` to select its four heads
 with 512-byte sectors. Reset discards incomplete transfers and keeps the
-mounted disk and committed guest writes.
+mounted disk and committed guest writes. [WD1002 diagnostic codes](https://www.tiffe.de/Robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=23)
 
-Reads raise DRQ when the entire buffer is ready and can be drained with
-two Z80 `INIR` instructions. Writes and formats raise DRQ before accepting
-a full buffer and assert BUSY while applying the operation. Multiple-sector
-commands advance the sector ID within the selected track and decrement
-the count. Zero represents 256 sectors. Format accepts a complete table
-of the 17 stock IDs and applies its good/bad block marks. Diagnostics use
-a fixed one-second interval from the manual's one-to-two-second range.
-Seek uses the programmed step rate. Sector I/O uses a fixed 1 ms media
-interval plus any implied seek, and format uses a nominal 3,600 RPM
-revolution. [WD1002 command and sector buffer model](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=26)
+Reads raise DRQ when the entire buffer is ready. Two Z80 `INIR`
+instructions drain a 512-byte sector. Writes and formats raise DRQ
+before accepting a full buffer and assert BUSY while applying the
+operation. Multiple-sector commands advance the sector ID within the
+selected track and decrement the count. Zero represents 256 sectors.
+Format accepts 17 IDs for a 512-byte track or 32 IDs for a 256-byte
+track and applies the supplied good/bad block marks. `HDFMTN` uses both
+layouts during certification.
 
-Write Long (`$32`, or `$36` for multiple sectors) in ECC mode accepts a
-512-byte payload followed by four host-supplied ECC bytes. DRQ stays
-asserted until all 516 bytes arrive. A later Read Sector checks the
-WD1014 remainder. A mismatch sets `ERR` and the Uncorrectable (`$40`)
-error bit while making the uncorrected payload available to the host.
-The bad ID mark from Format Track is separate and raises Bad Block
-Detect (`$80`). A successful normal write clears the explicit ECC for
-that sector. Format Track clears explicit ECC and applies the supplied
-ID marks. [WD1002 error register](https://www.bitsavers.org/pdf/westernDigital/WD100x/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=22) · [WD1014 check bytes](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=37) · [WD1002-05 data-field decoding parameters](https://github.com/dgesswein/mfm/blob/master/mfm/inc/mfm_decoder.h#L3288-L3297)
+Diagnostics use a fixed one-second interval from the manual's
+one-to-two-second range. Seek uses the programmed step rate. Sector I/O
+uses a fixed 1 ms media interval plus any implied seek, and format uses
+a nominal 3,600 RPM revolution. [WD1002 command and sector buffer model](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=26)
 
-Read Long, ECC correction, physical interleave, magnetic encoding, and
-DMA remain outside this sector-level model.
+Long commands transfer a sector followed by its four ECC bytes. Read
+Long returns the recorded data and check bytes without correction.
+Write Long commits the host's check bytes after the full transfer.
+With ECC enabled in SDH, Read Sector can correct a single burst of up
+to five bits in the buffer and raises `CORR` (`$04`) in status. A read
+with an uncorrectable remainder sets `ERR` and error `$40`, with the
+uncorrected payload in the buffer. The bad ID mark from Format Track
+raises Bad Block Detect (`$80`). A normal write or format regenerates
+the sector's check bytes.
+The controller accepts the odd sector command encodings used by
+Kaypro's `HDLOC`. [WD1002 error register](https://www.bitsavers.org/pdf/westernDigital/WD100x/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=22) · [WD1014 check bytes and burst correction](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=37) · [Read Long](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=38)
+
+The model uses a fixed sector I/O interval and applies ECC correction
+to the mounted sector data. Physical retries, interleave timing,
+magnetic encoding, and DMA transfers remain outside this model.
 [Guest diagnostic results](diagnostics.md#diagnostic-results)
 
 ## Disk image
 
-`--hard-disk FILE` mounts either a raw image or a Kaypro saved image
-with sector metadata. Both use 306 cylinders, four heads, and 17 sectors
-of 512 bytes each. Payloads are in cylinder, head, then ascending
-sector-ID order, all starting at zero. The CLI opens the source
-read-only. Sector writes and format changes affect the mounted copy.
+`--hard-disk FILE` mounts a raw image or a Kaypro saved image. The raw
+layout uses 306 cylinders, four heads, and 17 sectors of 512 bytes each.
+Payloads are in cylinder, head, then ascending sector-ID order, all
+starting at zero. The CLI opens the source read-only. Sector writes and
+format changes affect the mounted copy.
 [Kaypro 10 drive geometry and system cylinders](https://www.bitsavers.org/pdf/kaypro/Kaypro_10_Users_Guide_1983.pdf#page=51) · [ST-212 sector geometry](https://community.element14.com/members-area/personalblogs/b/blog/posts/kaypro-10-with-mfm-hard-drive-reader-emulator?pifragment-7298=2)
 
 Use `--save-hard-disk NEWFILE` to export the mounted copy. A disk with
-default sector metadata exports as the original 10,653,696-byte raw
-image. When there are bad ID marks or explicit ECC bytes, the export is
-a single version 1 file with this layout. Use the same `--hard-disk`
-option to remount it.
+only 512-byte tracks and default metadata exports as the original
+10,653,696-byte raw image. With bad ID marks or explicit ECC bytes, the
+same geometry uses this version 1 layout. Use `--hard-disk` to remount
+either layout.
 
 | Field | Size | Contents |
 | --- | ---: | --- |
 | Header | 8 bytes | ASCII `K10HDD`, a zero byte, and the version byte `$01`. |
 | Payloads | 10,653,696 bytes | The raw layout. |
 | Sector metadata | 104,040 bytes | One five-byte record per sector in payload order. Flag bit 0 is the bad ID mark. Bit 1 indicates an explicit ECC value. The next four bytes hold the check bytes in host transfer order or zero when the flag is clear. The remaining flag bits are zero. |
+
+An export containing any 256-byte track uses header version `$02` with
+the same payload area. Each track still occupies 8,704 payload bytes.
+A 256-byte track uses its first 8,192 bytes in sector-ID order. The
+version 2 metadata has 1,224 track records of 161 bytes each. A record
+starts with a layout byte (`$00` for 512-byte sectors or `$01` for
+256-byte sectors), followed by 32 of the same five-byte sector records.
+The last 15 records in a 512-byte track are zero.
 
 ## Monitor boot verification
 
@@ -95,19 +110,23 @@ and uses the same ROMs and
 hashes as the [reset baseline](board-81-180.md#monitor-rom-reset-baseline).
 The Winchester image contains only zeroes. The capture verifies
 controller initialization and sector transfers. Run with the floppy
-drive empty so the monitor takes the
-Winchester boot path. The trace keeps Winchester status transitions
-and counts I/O data bytes in the footer.
+drive empty so the monitor takes the Winchester boot path. Compare
+the Winchester rows and data-port counters when reproducing the trace
+with later device implementations.
 
 ```sh
-disk=$(mktemp)
-dd if=/dev/zero of="$disk" bs=512 count=20808
+scratch=$(mktemp -d)
+dd if=/dev/zero of="$scratch/blank.hd" bs=512 count=20808
 cargo run --release --locked -- \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31 \
-  --hard-disk "$disk" --t-states 23115000 > /tmp/81-302-winchester.csv
-diff -u docs/traces/81-302-winchester.csv /tmp/81-302-winchester.csv
-rm "$disk"
+  --hard-disk "$scratch/blank.hd" --t-states 23115000 > "$scratch/boot.csv"
+winchester_trace() {
+  awk -F, '$5 == "winchester" || /^# Winchester data port:/' "$1"
+}
+winchester_trace docs/traces/81-302-winchester.csv > "$scratch/expected.csv"
+winchester_trace "$scratch/boot.csv" > "$scratch/actual.csv"
+diff -u "$scratch/expected.csv" "$scratch/actual.csv"
 ```
 
 | CPU edge | Observation |

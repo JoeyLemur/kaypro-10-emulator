@@ -1,10 +1,12 @@
 //! WD1002-HDO task file and sector buffer for the Kaypro 10 81-180.
 
 mod disk;
+mod ecc;
 
 pub use disk::{IMAGE_BYTES, WinchesterDisk};
 
-use disk::{CYLINDERS, ECC_BYTES, SECTOR_BYTES, SECTORS};
+use disk::{CYLINDERS, SECTOR_BYTES, SectorAddress, SectorSize};
+use ecc::ECC_BYTES;
 
 const EDGES_PER_MS: u64 = 8_000;
 const DIAGNOSTIC_EDGES: u64 = 1_000 * EDGES_PER_MS;
@@ -16,6 +18,7 @@ const STATUS_BUSY: u8 = 0x80;
 const STATUS_READY: u8 = 0x40;
 const STATUS_SEEK_COMPLETE: u8 = 0x10;
 const STATUS_DRQ: u8 = 0x08;
+const STATUS_CORRECTED: u8 = 0x04;
 const STATUS_ERROR: u8 = 0x01;
 
 const ERROR_BAD_BLOCK: u8 = 0x80;
@@ -42,8 +45,12 @@ impl TaskFile {
         self.sdh & 7
     }
 
-    fn uses_512_bytes(&self) -> bool {
-        self.sdh & 0x60 == 0x20
+    fn sector_size(&self) -> Result<SectorSize, u8> {
+        match self.sdh & 0x60 {
+            0x00 => Ok(SectorSize::Narrow),
+            0x20 => Ok(SectorSize::Wide),
+            _ => Err(ERROR_ID_NOT_FOUND),
+        }
     }
 
     fn ecc_enabled(&self) -> bool {
@@ -55,6 +62,7 @@ impl TaskFile {
 struct ReadMode {
     multiple: bool,
     interrupt_after_drain: bool,
+    long: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -77,9 +85,20 @@ enum Operation {
 enum Phase {
     Reset,
     Idle,
-    Busy { until: u64, operation: Operation },
-    Drain { mode: ReadMode, cursor: usize },
-    Fill { output: Output, cursor: usize },
+    Busy {
+        until: u64,
+        operation: Operation,
+    },
+    Drain {
+        mode: ReadMode,
+        cursor: usize,
+        length: usize,
+    },
+    Fill {
+        output: Output,
+        cursor: usize,
+        length: usize,
+    },
 }
 
 /// Winchester controller with the buffered host interface of the WD1002-HDO.
@@ -94,6 +113,8 @@ pub struct Wd1002 {
     cylinder: u16,
     step_edges: u64,
     error: u8,
+    diagnostic_passed: bool,
+    corrected: bool,
     intrq: bool,
 }
 
@@ -107,6 +128,8 @@ impl Wd1002 {
             cylinder: 0,
             step_edges: Self::step_rate(0),
             error: 0,
+            diagnostic_passed: false,
+            corrected: false,
             intrq: false,
         }
     }
@@ -118,6 +141,8 @@ impl Wd1002 {
             self.task = TaskFile::default();
             self.step_edges = Self::step_rate(0);
             self.error = 0;
+            self.diagnostic_passed = false;
+            self.corrected = false;
             self.intrq = false;
         } else if matches!(self.phase, Phase::Reset) {
             self.schedule(now, DIAGNOSTIC_EDGES, Operation::Diagnose);
@@ -164,7 +189,10 @@ impl Wd1002 {
             0
         };
         let drq = matches!(self.phase, Phase::Fill { .. } | Phase::Drain { .. });
-        drive | (u8::from(drq) * STATUS_DRQ) | (u8::from(self.error != 0) * STATUS_ERROR)
+        drive
+            | (u8::from(drq) * STATUS_DRQ)
+            | (u8::from(self.corrected) * STATUS_CORRECTED)
+            | (u8::from(self.error != 0) * STATUS_ERROR)
     }
 
     fn ready(&self) -> bool {
@@ -182,7 +210,11 @@ impl Wd1002 {
             return;
         }
         match operation {
-            Operation::Diagnose => self.complete(0),
+            Operation::Diagnose => {
+                // Self-test reports code 1 in the error register with ERR clear.
+                self.diagnostic_passed = true;
+                self.complete(0);
+            }
             Operation::Position { cylinder } => {
                 self.cylinder = cylinder;
                 self.complete(0);
@@ -204,6 +236,7 @@ impl Wd1002 {
         }
         match address & 7 {
             0 => self.read_data(now),
+            1 if self.diagnostic_passed => 1,
             1 => self.error,
             2 => self.task.count,
             3 => self.task.sector,
@@ -249,6 +282,8 @@ impl Wd1002 {
     fn start_command(&mut self, now: u64, command: u8) {
         self.intrq = false;
         self.error = 0;
+        self.diagnostic_passed = false;
+        self.corrected = false;
         if command == 0x90 {
             self.schedule(now, DIAGNOSTIC_EDGES, Operation::Diagnose);
             return;
@@ -274,14 +309,16 @@ impl Wd1002 {
                     self.reject(now, ERROR_ID_NOT_FOUND);
                 }
             }
-            0x20 | 0x28 | 0x2c => self.start_read(
+            // HDLOC also uses the odd encodings of the sector commands.
+            0x20..=0x23 | 0x28..=0x2f => self.start_read(
                 now,
                 ReadMode {
                     multiple: command & 4 != 0,
                     interrupt_after_drain: command & 8 != 0,
+                    long: command & 2 != 0,
                 },
             ),
-            0x30 | 0x32 | 0x34 | 0x36 => self.start_write(
+            0x30..=0x37 => self.start_write(
                 now,
                 Output::Sector {
                     multiple: command & 4 != 0,
@@ -322,41 +359,66 @@ impl Wd1002 {
         self.intrq = true;
     }
 
-    /// Resolve the task-file CHS and return the error a missing or marked ID raises.
-    fn data_index(&self, sector: u8) -> Result<usize, u8> {
-        if !self.task.uses_512_bytes() {
-            return Err(ERROR_ID_NOT_FOUND);
-        }
-        WinchesterDisk::sector_index(self.task.cylinder, self.task.head(), sector)
-            .ok_or(ERROR_ID_NOT_FOUND)
+    fn track_index(&self) -> Result<usize, u8> {
+        WinchesterDisk::track_index(self.task.cylinder, self.task.head()).ok_or(ERROR_ID_NOT_FOUND)
     }
 
-    fn checked_sector(&self) -> Result<usize, u8> {
-        let index = self.data_index(self.task.sector)?;
-        if self.disk.as_ref().unwrap().bad_block(index) {
+    /// Resolve the task-file CHS and return the error a missing or marked ID raises.
+    fn checked_sector(&self, size: SectorSize) -> Result<SectorAddress, u8> {
+        let disk = self.disk.as_ref().unwrap();
+        let address = disk
+            .address(self.track_index()?, self.task.sector, size)
+            .ok_or(ERROR_ID_NOT_FOUND)?;
+        if disk.bad_block(address) {
             Err(ERROR_BAD_BLOCK)
         } else {
-            Ok(index)
+            Ok(address)
         }
     }
 
     fn start_read(&mut self, now: u64, mode: ReadMode) {
-        self.schedule(now, self.seek_edges() + SECTOR_EDGES, Operation::Read(mode));
+        if mode.long && !self.task.ecc_enabled() {
+            self.reject(now, ERROR_ABORTED);
+        } else {
+            self.schedule(now, self.seek_edges() + SECTOR_EDGES, Operation::Read(mode));
+        }
     }
 
     /// A successful read releases BUSY and holds DRQ until the sector is drained.
     fn load_read_buffer(&mut self, mut mode: ReadMode) {
-        match self.checked_sector() {
-            Ok(index) => {
+        let result = self
+            .task
+            .sector_size()
+            .and_then(|size| Ok((size, self.checked_sector(size)?)));
+        match result {
+            Ok((size, address)) => {
                 self.cylinder = self.task.cylinder;
                 let disk = self.disk.as_ref().unwrap();
-                self.buffer[..SECTOR_BYTES].copy_from_slice(disk.sector(index));
-                if disk.has_ecc_error(index) {
-                    // Terminate the command with the uncorrected sector in the buffer.
-                    self.error = ERROR_UNCORRECTABLE;
-                    mode.multiple = false;
+                let (payload, extra) = self.buffer.split_at_mut(size.bytes());
+                payload.copy_from_slice(disk.sector(address));
+                let recorded = disk.explicit_ecc(address);
+                if mode.long {
+                    extra[..ECC_BYTES]
+                        .copy_from_slice(&recorded.unwrap_or_else(|| ecc::check_bytes(payload)));
+                } else if let Some(recorded) = recorded {
+                    let syndrome = u32::from_be_bytes(recorded)
+                        ^ u32::from_be_bytes(ecc::check_bytes(payload));
+                    if syndrome != 0 {
+                        if self.task.ecc_enabled() && ecc::correct_burst(payload, syndrome) {
+                            self.corrected = true;
+                        } else {
+                            // Terminate with the uncorrected sector in the buffer.
+                            self.error = ERROR_UNCORRECTABLE;
+                            mode.multiple = false;
+                        }
+                    }
                 }
-                self.phase = Phase::Drain { mode, cursor: 0 };
+                let length = size.bytes() + usize::from(mode.long) * ECC_BYTES;
+                self.phase = Phase::Drain {
+                    mode,
+                    cursor: 0,
+                    length,
+                };
                 self.intrq = !mode.interrupt_after_drain;
             }
             Err(error) => self.complete(error),
@@ -364,14 +426,20 @@ impl Wd1002 {
     }
 
     fn read_data(&mut self, now: u64) -> u8 {
-        let Phase::Drain { mode, cursor } = self.phase else {
+        let Phase::Drain {
+            mode,
+            cursor,
+            length,
+        } = self.phase
+        else {
             return 0xff;
         };
         let data = self.buffer[cursor];
-        if cursor + 1 < SECTOR_BYTES {
+        if cursor + 1 < length {
             self.phase = Phase::Drain {
                 mode,
                 cursor: cursor + 1,
+                length,
             };
         } else if mode.multiple && self.next_sector() {
             self.start_read(now, mode);
@@ -384,28 +452,38 @@ impl Wd1002 {
 
     /// Assert DRQ immediately for a write/format and wait for the full buffer.
     fn start_write(&mut self, now: u64, output: Output) {
-        let valid = match output {
+        let length = self.task.sector_size().and_then(|size| match output {
             Output::Sector { long: true, .. } if !self.task.ecc_enabled() => Err(ERROR_ABORTED),
-            Output::Sector { .. } => self.checked_sector(),
-            Output::Format if self.task.count == SECTORS => self.data_index(0),
+            Output::Sector { long, .. } => self
+                .checked_sector(size)
+                .map(|_| size.bytes() + usize::from(long) * ECC_BYTES),
+            Output::Format if self.task.count == size.sectors() => {
+                self.track_index().map(|_| size.bytes())
+            }
             Output::Format => Err(ERROR_ABORTED),
-        };
-        match valid {
-            Ok(_) => self.phase = Phase::Fill { output, cursor: 0 },
+        });
+        match length {
+            Ok(length) => {
+                self.phase = Phase::Fill {
+                    output,
+                    cursor: 0,
+                    length,
+                }
+            }
             Err(error) => self.reject(now, error),
         }
     }
 
     fn write_data(&mut self, now: u64, data: u8) {
-        let Phase::Fill { output, cursor } = self.phase else {
+        let Phase::Fill {
+            output,
+            cursor,
+            length,
+        } = self.phase
+        else {
             return;
         };
         self.buffer[cursor] = data;
-        let length = if matches!(output, Output::Sector { long: true, .. }) {
-            LONG_SECTOR_BYTES
-        } else {
-            SECTOR_BYTES
-        };
         if cursor + 1 == length {
             let media_edges = match output {
                 Output::Sector { .. } => SECTOR_EDGES,
@@ -420,23 +498,28 @@ impl Wd1002 {
             self.phase = Phase::Fill {
                 output,
                 cursor: cursor + 1,
+                length,
             };
         }
     }
 
     fn commit_write(&mut self, now: u64, output: Output) {
         self.cylinder = self.task.cylinder;
-        let (payload, check_bytes) = self.buffer.split_first_chunk::<SECTOR_BYTES>().unwrap();
+        let size = self
+            .task
+            .sector_size()
+            .expect("write accepted for a supported sector size");
+        let (payload, check_bytes) = self.buffer.split_at(size.bytes());
         match output {
             Output::Sector { multiple, long } => {
-                let index = self
-                    .checked_sector()
+                let address = self
+                    .checked_sector(size)
                     .expect("write accepted for a valid sector");
-                let ecc = long.then(|| check_bytes.try_into().unwrap());
+                let ecc = long.then(|| check_bytes[..ECC_BYTES].try_into().unwrap());
                 self.disk
                     .as_mut()
                     .unwrap()
-                    .write_sector(index, payload, ecc);
+                    .write_sector(address, payload, ecc);
                 if multiple && self.next_sector() {
                     self.start_write(now, output);
                 } else {
@@ -444,10 +527,15 @@ impl Wd1002 {
                 }
             }
             Output::Format => {
-                let first = self
-                    .data_index(0)
+                let track = self
+                    .track_index()
                     .expect("format accepted for a valid track");
-                if self.disk.as_mut().unwrap().format_track(first, payload) {
+                if self
+                    .disk
+                    .as_mut()
+                    .unwrap()
+                    .format_track(track, size, payload)
+                {
                     self.task.count = 0;
                     self.complete(0);
                 } else {
