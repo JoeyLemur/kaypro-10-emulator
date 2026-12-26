@@ -29,6 +29,29 @@ every byte on the emulated serial keyboard, so the guest receives it
 at the Kaypro keyboard's baud rate. Close the window or press Command-Q
 to quit. [Serial keyboard details](serial-81-180.md)
 
+## Configure the emulator in the window
+
+Launch with `target/release/kayproemu --gui` to choose the ROMs in
+the window. Add `--hard-disk FILE` at launch to mount a Winchester.
+CLI ROM and floppy options can also preselect files for the session.
+
+- **Boot ROM** opens a file picker for a raw 4 KiB or 8 KiB monitor image.
+- **Character ROM** selects the raw 4 KiB character-generator image.
+  Click **Start** after selecting both. During a running session, a new
+  ROM selection takes effect on **Reset** and clears the emulated RAM.
+- **Mount Floppy** opens a picker for a raw 400 KiB Kaypro image, ImageDisk
+  (`.imd`), or TeleDisk (`.td0`). **Eject** removes the current floppy.
+  After changing disks at the CP/M prompt, press Control-C so CP/M logs in
+  the new medium before writing to it.
+- **Reset** restarts the machine with its mounted disks. A reset with
+  the current ROMs preserves RAM. With a bootable floppy inserted, the
+  monitor may boot from that floppy.
+
+The toolbar shows the selected filenames for the current session.
+Floppy writes are kept in memory. Replacing or ejecting a floppy with
+changes asks whether to discard them. `--save-hard-disk` exports the
+Winchester on normal window close. [SDL3 native file dialog](https://wiki.libsdl.org/SDL3/SDL_ShowOpenFileDialog)
+
 ## Boot either monitor
 
 Choose the matching Winchester image and copy it to a scratch path.
@@ -75,3 +98,11 @@ in the rendered frames. Resizing from 1040×700 to 861×537 window points
 changed the SDL surface from 2080×1400 to 1722×1074 pixels. The display
 retained its aspect ratio and the status bar stayed legible. The
 `81-302.u42` headless serial trace matched the checked-in test capture.
+
+A native SDL smoke test opened the macOS file picker. A separate test
+used toolbar clicks and automated picker responses to start with no
+ROMs specified, then mounted and ejected both diagnostic
+floppies. CP/M listed each disk's directory. Reset returned to `A0>`
+with each monitor and its matching Winchester. Staging `81-478.u42`
+while `81-302.u42` was running left the existing guest active until
+Reset, which showed the Version 2.01 banner.

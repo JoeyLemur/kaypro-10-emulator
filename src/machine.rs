@@ -2,7 +2,7 @@
 
 use crate::cpu::{CpuInputs, CpuOutputs, Z80a};
 use crate::floppy::{FloppyDisk, Wd1793};
-use crate::rom::{ROM_SIZE, RomImages, UNIVERSAL_ROM_SIZE};
+use crate::rom::{MonitorRom, ROM_SIZE, RomImages};
 use crate::serial::SerialPorts;
 use crate::video::Video;
 use crate::winchester::{Wd1002, WinchesterDisk};
@@ -108,7 +108,7 @@ struct VideoCycle {
 /// A Kaypro 10 with memory, video, serial I/O, and disk controllers.
 pub struct Kaypro10 {
     cpu: Z80a,
-    monitor_rom: Box<[u8]>,
+    monitor_rom: MonitorRom,
     video: Video,
     video_cycle: Option<VideoCycle>,
     floppy: Wd1793,
@@ -165,6 +165,16 @@ impl Kaypro10 {
         self.reset_edges = RESET_EDGES;
     }
 
+    /// Install a ROM pair and boot it with cleared main and video RAM.
+    ///
+    /// Keep the mounted disks and the elapsed clock used by host input.
+    pub fn replace_roms_and_reset(&mut self, roms: RomImages) {
+        self.monitor_rom = roms.monitor;
+        self.video = Video::new(roms.character);
+        self.ram.fill(0);
+        self.reset();
+    }
+
     /// Return whether the digital reset pulse is still active.
     #[must_use]
     pub fn reset_active(&self) -> bool {
@@ -186,7 +196,7 @@ impl Kaypro10 {
     /// Identify the Universal board selected by an 8 KiB monitor image.
     #[must_use]
     pub fn uses_universal_board(&self) -> bool {
-        self.monitor_rom.len() == UNIVERSAL_ROM_SIZE
+        self.monitor_rom.is_universal()
     }
 
     /// Inspect a byte using the current CPU memory map.
@@ -195,7 +205,7 @@ impl Kaypro10 {
         let index = usize::from(address);
         if self.rom_at(address) {
             // The 2732 sees A0–A11. The Universal 2764 also sees A12.
-            self.monitor_rom[index & (self.monitor_rom.len() - 1)]
+            self.monitor_rom.read(index)
         } else {
             self.ram[index]
         }
@@ -216,6 +226,11 @@ impl Kaypro10 {
     /// Mount a floppy image and return the previous image with its writes.
     pub fn insert_floppy(&mut self, disk: FloppyDisk) -> Option<FloppyDisk> {
         self.floppy.insert_disk(disk)
+    }
+
+    /// Eject the floppy and return the in-memory media, including guest writes.
+    pub fn eject_floppy(&mut self) -> Option<FloppyDisk> {
+        self.floppy.eject_disk()
     }
 
     /// Inspect the controller's registers, request lines, and mounted disk.

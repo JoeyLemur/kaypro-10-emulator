@@ -195,6 +195,7 @@ pub struct FloppyDisk {
     tracks: BTreeMap<(u8, u8), Track>,
     raw: bool,
     protected: bool,
+    changed: bool,
 }
 
 impl FloppyDisk {
@@ -273,6 +274,7 @@ impl FloppyDisk {
             tracks,
             raw: true,
             protected: false,
+            changed: false,
         })
     }
 
@@ -292,6 +294,7 @@ impl FloppyDisk {
             tracks,
             raw: false,
             protected: false,
+            changed: false,
         }
     }
 
@@ -303,6 +306,12 @@ impl FloppyDisk {
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Return whether a guest write changed the payload or sector metadata.
+    #[must_use]
+    pub fn has_changes(&self) -> bool {
+        self.changed
     }
 
     /// Set the emulated write-protect tab.
@@ -334,6 +343,10 @@ impl FloppyDisk {
         deleted: bool,
     ) {
         let sector = &mut self.tracks.get_mut(&(cylinder, head)).unwrap().sectors[ordinal];
+        self.changed |= self.bytes[sector.range()] != *payload
+            || !matches!(sector.data, SectorData::Available {
+                deleted: was_deleted, bad_crc: false
+            } if was_deleted == deleted);
         self.bytes[sector.range()].copy_from_slice(payload);
         sector.data = SectorData::Available {
             deleted,

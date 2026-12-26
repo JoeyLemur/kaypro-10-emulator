@@ -9,14 +9,15 @@ Windows and Linux are additional target platforms.
 ```sh
 brew install sdl3 pkgconf
 cargo run --release --locked --features gui -- --gui \
-  --boot-rom roms/81-302.u42 --character-rom roms/81-187.u31 \
   --hard-disk /path/to/cpm2h.hd
 ```
 
-Resize the high-DPI window to scale the 6545 display. Use the keyboard
-in the window to enter CP/M commands. The bottom status bar shows reads
-and writes for the floppy and Winchester. The [SDL3 frontend guide](docs/sdl3-frontend.md)
-covers both monitor ROMs, keyboard controls, and scratch disks.
+Choose the boot and character ROMs in the toolbar, then click **Start**.
+The toolbar also mounts and ejects floppies and resets the machine.
+Resize the high-DPI window to scale the 6545 display. The bottom status
+bar shows reads and writes for the floppy and Winchester. The
+[SDL3 frontend guide](docs/sdl3-frontend.md) covers both monitor ROMs,
+keyboard controls, and scratch disks.
 
 ## Run the headless boot trace
 

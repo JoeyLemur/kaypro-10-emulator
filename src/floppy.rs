@@ -149,10 +149,20 @@ impl Wd1793 {
 
     /// Mount a disk and return the previously mounted disk, if any.
     pub(crate) fn insert_disk(&mut self, disk: FloppyDisk) -> Option<FloppyDisk> {
-        if self.streaming() {
-            self.finish();
+        self.replace_disk(Some(disk))
+    }
+
+    /// Eject a disk and return its current contents.
+    pub(crate) fn eject_disk(&mut self) -> Option<FloppyDisk> {
+        self.replace_disk(None)
+    }
+
+    /// End any command using the outgoing disk before exchanging media.
+    fn replace_disk(&mut self, disk: Option<FloppyDisk>) -> Option<FloppyDisk> {
+        if self.disk.is_some() && (self.streaming() || matches!(self.state, State::Search { .. })) {
+            self.fail(RECORD_NOT_FOUND);
         }
-        self.disk.replace(disk)
+        std::mem::replace(&mut self.disk, disk)
     }
 
     /// Borrow the mounted image without acknowledging any controller signal.

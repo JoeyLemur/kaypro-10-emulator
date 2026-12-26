@@ -7,7 +7,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kayproemu::floppy::FloppyDisk;
@@ -17,9 +17,9 @@ use kayproemu::serial::SerialPort;
 use kayproemu::video::Video;
 use kayproemu::winchester::WinchesterDisk;
 
-const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen | --gui]\n\
+const USAGE: &str = "Usage: kayproemu [--boot-rom FILE] [--character-rom FILE] [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen | --gui]\n\
 Run a headless boot. --t-states defaults to 2500000.\n\
-Use --gui for the SDL3 window. Build with Cargo's gui feature.\n\
+Use --gui for the SDL3 window and ROM file pickers. Build with Cargo's gui feature. Headless runs require both ROM paths.\n\
 An 8 KiB boot ROM selects the Universal board. A 4 KiB boot ROM selects the original board.\n\
 Floppy images may be TeleDisk (.td0), ImageDisk (.imd), or raw 400 KiB Kaypro media. --floppy-at sets the insertion T-state (default 0).\n\
 Hard disk images may be raw 10 MB Kaypro Winchester media or saved images with sector metadata. --save-hard-disk exports the mounted disk to a new file.\n\
@@ -67,8 +67,8 @@ impl BootInput<'_> {
 
 /// Paths to firmware selected for this run and the trace time limit.
 struct Options {
-    boot_rom: PathBuf,
-    character_rom: PathBuf,
+    boot_rom: Option<PathBuf>,
+    character_rom: Option<PathBuf>,
     floppy: Option<PathBuf>,
     floppy_edge: u64,
     hard_disk: Option<PathBuf>,
@@ -163,6 +163,13 @@ impl Options {
             if t_states.is_some() {
                 return Err(argument_error("--t-states applies to headless runs"));
             }
+        } else if boot_rom.is_none() || character_rom.is_none() {
+            let missing = if boot_rom.is_none() {
+                "--boot-rom"
+            } else {
+                "--character-rom"
+            };
+            return Err(argument_error(format!("{missing} is required")));
         }
         // Keep the order of bytes scheduled for the same edge.
         keyboard.sort_by_key(|input| input.edge);
@@ -171,9 +178,8 @@ impl Options {
             .checked_mul(2)
             .ok_or_else(|| argument_error("--t-states is too large"))?;
         Ok(Self {
-            boot_rom: boot_rom.ok_or_else(|| argument_error("--boot-rom is required"))?,
-            character_rom: character_rom
-                .ok_or_else(|| argument_error("--character-rom is required"))?,
+            boot_rom,
+            character_rom,
             floppy,
             floppy_edge: floppy_edge.unwrap_or(0),
             hard_disk,
@@ -182,6 +188,23 @@ impl Options {
             edge_budget,
             mode,
         })
+    }
+
+    /// Load scheduled media and borrow the startup keystrokes.
+    fn boot_input(&self) -> io::Result<BootInput<'_>> {
+        Ok(BootInput {
+            floppy: self.floppy.as_ref().map(FloppyDisk::load).transpose()?,
+            floppy_edge: self.floppy_edge,
+            keyboard: &self.keyboard,
+        })
+    }
+
+    /// Load the Winchester selected on the command line, if any.
+    fn load_hard_disk(&self) -> io::Result<Option<WinchesterDisk>> {
+        self.hard_disk
+            .as_ref()
+            .map(WinchesterDisk::load)
+            .transpose()
     }
 }
 
@@ -212,37 +235,46 @@ fn argument_error(message: impl std::fmt::Display) -> io::Error {
 /// Run the selected frontend with the same ROM, disk and input options.
 fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     let options = Options::parse(arguments)?;
-    let roms = RomImages::load(options.boot_rom, options.character_rom)?;
+    #[cfg(feature = "gui")]
+    if options.mode == RunMode::Gui {
+        return frontend::run(&options);
+    }
+    let roms = RomImages::load(
+        options
+            .boot_rom
+            .as_ref()
+            .expect("validated headless options"),
+        options
+            .character_rom
+            .as_ref()
+            .expect("validated headless options"),
+    )?;
     let mut machine = Kaypro10::new(roms);
-    let mut input = BootInput {
-        floppy: options.floppy.map(FloppyDisk::load).transpose()?,
-        floppy_edge: options.floppy_edge,
-        keyboard: &options.keyboard,
-    };
-    if let Some(path) = options.hard_disk {
-        machine.insert_hard_disk(WinchesterDisk::load(path)?);
+    let mut input = options.boot_input()?;
+    if let Some(disk) = options.load_hard_disk()? {
+        machine.insert_hard_disk(disk);
     }
-    match options.mode {
-        #[cfg(feature = "gui")]
-        RunMode::Gui => frontend::run(&mut machine, &mut input)?,
-        #[cfg(not(feature = "gui"))]
-        RunMode::Gui => unreachable!("validated GUI option"),
-        mode => {
-            let mut output = BufWriter::new(io::stdout().lock());
-            if mode == RunMode::Screen {
-                for _ in 0..options.edge_budget {
-                    input.tick(&mut machine);
-                }
-                write_screen(&mut output, machine.video())?;
-            } else {
-                trace_boot(&mut machine, options.edge_budget, &mut input, &mut output)?;
-            }
-            output.flush()?;
+    let mut output = BufWriter::new(io::stdout().lock());
+    if options.mode == RunMode::Screen {
+        for _ in 0..options.edge_budget {
+            input.tick(&mut machine);
         }
+        write_screen(&mut output, machine.video())?;
+    } else {
+        trace_boot(&mut machine, options.edge_budget, &mut input, &mut output)?;
     }
-    if let Some(path) = options.save_hard_disk {
-        let disk = machine.winchester().disk().expect("validated disk option");
-        File::create_new(&path)
+    output.flush()?;
+    save_hard_disk(
+        options.save_hard_disk.as_deref(),
+        machine.winchester().disk(),
+    )
+}
+
+/// Export the session's disk to a new file if requested.
+fn save_hard_disk(path: Option<&Path>, disk: Option<&WinchesterDisk>) -> io::Result<()> {
+    if let Some(path) = path {
+        let disk = disk.expect("validated disk option");
+        File::create_new(path)
             .and_then(|file| disk.write_image(file))
             .map_err(|error| {
                 io::Error::new(error.kind(), format!("{}: {error}", path.display()))

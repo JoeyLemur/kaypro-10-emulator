@@ -82,6 +82,36 @@ fn universal_monitor_decodes_a12_and_keeps_optional_ports_separate() {
 }
 
 #[test]
+fn replacing_roms_reboots_the_new_board_and_preserves_both_disks() {
+    use kayproemu::floppy::{FloppyDisk, IMAGE_BYTES};
+    use kayproemu::winchester::{IMAGE_BYTES as WINCHESTER_BYTES, WinchesterDisk};
+
+    let mut monitor = [0; ROM_SIZE];
+    monitor[..6].copy_from_slice(&[0x3e, 0x42, 0x32, 0x00, 0x80, 0x76]); // Write RAM, then HALT.
+    let mut machine = Kaypro10::new(RomImages::new(monitor, [0; ROM_SIZE]));
+    machine.insert_floppy(FloppyDisk::from_bytes(vec![0x35; IMAGE_BYTES]).unwrap());
+    machine.insert_hard_disk(WinchesterDisk::from_bytes(vec![0x46; WINCHESTER_BYTES]).unwrap());
+    for _ in 0..80 {
+        machine.tick();
+    }
+    assert_eq!(machine.read_memory(0x8000), 0x42);
+
+    let elapsed = machine.elapsed_edges();
+    machine.replace_roms_and_reset(RomImages::universal(
+        [0x76; UNIVERSAL_ROM_SIZE],
+        [0x57; ROM_SIZE],
+    ));
+    assert!(machine.reset_active());
+    assert!(machine.uses_universal_board());
+    assert_eq!(machine.elapsed_edges(), elapsed);
+    assert_eq!(machine.read_memory(0), 0x76);
+    assert_eq!(machine.read_memory(0x8000), 0);
+    assert_eq!(machine.character_rom()[0], 0x57);
+    assert_eq!(machine.floppy().disk().unwrap().as_bytes()[0], 0x35);
+    assert_eq!(machine.winchester().disk().unwrap().as_bytes()[0], 0x46);
+}
+
+#[test]
 fn video_aliases_stretch_each_io_cycle_by_one_external_t_state() {
     let program = [
         0x3e, 0x08, 0xd3, 0x7c, // Select R8 through a VIDCS mirror.

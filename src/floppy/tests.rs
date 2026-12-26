@@ -123,6 +123,26 @@ fn missed_read_byte_sets_lost_data_and_overwrites_the_register() {
 }
 
 #[test]
+fn eject_stops_an_active_transfer_before_another_disk_is_inserted() {
+    let mut fdc = controller();
+    fdc.insert_disk(FloppyDisk::from_bytes(vec![0x11; IMAGE_BYTES]).unwrap());
+    fdc.write_register(2, 0);
+    fdc.write_register(0, 0x80);
+    clock_until(&mut fdc, REVOLUTION, Wd1793::drq);
+
+    assert_eq!(fdc.eject_disk().unwrap().as_bytes()[0], 0x11);
+    assert!(fdc.disk().is_none());
+    assert!(!fdc.drq());
+    assert!(fdc.intrq());
+    assert_eq!(fdc.read_register(0), RECORD_NOT_FOUND);
+
+    fdc.insert_disk(FloppyDisk::from_bytes(vec![0x22; IMAGE_BYTES]).unwrap());
+    fdc.write_register(0, 0x80);
+    clock_until(&mut fdc, REVOLUTION, Wd1793::drq);
+    assert_eq!(fdc.read_register(3), 0x22);
+}
+
+#[test]
 fn writes_a_deleted_sector_and_honors_the_first_byte_deadline_and_write_protect() {
     let mut fdc = controller();
     fdc.insert_disk(FloppyDisk::from_bytes(vec![0; IMAGE_BYTES]).unwrap());
@@ -134,6 +154,7 @@ fn writes_a_deleted_sector_and_honors_the_first_byte_deadline_and_write_protect(
     clock_until(&mut fdc, 22 * BYTE_CLOCKS, Wd1793::intrq);
     assert_eq!(fdc.read_register(0), LOST_DATA);
     assert_eq!(fdc.disk().unwrap().as_bytes()[0], 0);
+    assert!(!fdc.disk().unwrap().has_changes());
 
     fdc.write_register(0, 0xa1);
     for index in 0..SECTOR_BYTES {
@@ -150,6 +171,7 @@ fn writes_a_deleted_sector_and_honors_the_first_byte_deadline_and_write_protect(
     clock_until(&mut fdc, 4 * BYTE_CLOCKS, Wd1793::intrq);
     assert_eq!(fdc.read_register(0), LOST_DATA);
     let disk = fdc.disk().unwrap();
+    assert!(disk.has_changes());
     let sector = disk.track(0, 0).unwrap().sector(0);
     let payload = disk.payload(sector);
     assert_eq!(payload[..4], [0xa5, 0, 0xa5, 0xa5]);
