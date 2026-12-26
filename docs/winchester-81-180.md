@@ -55,6 +55,10 @@ revolution. This sector-level model abstracts physical interleave,
 magnetic encoding, ECC and CRC syndromes, and DMA. Long commands report
 an aborted command. [WD1002 command and sector buffer model](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=26)
 
+The [guest diagnostic results](diagnostics.md#diagnostic-results) include
+full-drive read and format passes and the Write Long gap exposed by
+`HDLOC`.
+
 ## Disk image
 
 `--hard-disk FILE` mounts a raw 10,653,696-byte image with 306 cylinders,
