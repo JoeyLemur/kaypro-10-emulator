@@ -74,6 +74,29 @@ fn preserves_address_order_and_sector_status() {
     assert!(error.to_string().contains("sector 2 checksum"));
 }
 
+#[test]
+fn track_flags_distinguish_mixed_density_and_keep_legacy_disk_wide_fm() {
+    let header = [b'T', b'D', 0, 0, 21, SINGLE_DENSITY, 0, 0, 0, 1];
+    let mut image = header.to_vec();
+    image.extend(checksum(&header).to_le_bytes());
+    let payload = [0x5a; 128];
+    let mut record = vec![0];
+    record.extend(payload);
+    for track in [[1, 0, 0], [1, 1, SINGLE_DENSITY]] {
+        image.extend(track);
+        image.push(checksum(&track) as u8);
+        append_sector(&mut image, 1, 0, &payload, &record);
+        if track[1] == 0 {
+            let legacy = read([image.as_slice(), &[END_OF_TRACKS]].concat().as_slice()).unwrap();
+            assert!(legacy.track(0, 0).unwrap().encoding == Encoding::Fm);
+        }
+    }
+    image.push(END_OF_TRACKS);
+    let mixed = read(image.as_slice()).unwrap();
+    assert!(mixed.track(0, 0).unwrap().encoding == Encoding::Mfm);
+    assert!(mixed.track(1, 0).unwrap().encoding == Encoding::Fm);
+}
+
 /// Append a 128-byte sector with a head ID of zero, regardless of physical side.
 fn append_sector(image: &mut Vec<u8>, number: u8, flags: u8, data: &[u8], record: &[u8]) {
     image.extend([0, 0, number, 0, flags, checksum(data) as u8]);

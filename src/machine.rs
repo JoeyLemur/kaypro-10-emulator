@@ -1,8 +1,8 @@
-//! CPU bus and devices of the Kaypro 10 81-180 board.
+//! CPU bus and devices of the original and Universal Kaypro 10 boards.
 
 use crate::cpu::{CpuInputs, CpuOutputs, Z80a};
 use crate::floppy::{FloppyDisk, Wd1793};
-use crate::rom::{ROM_SIZE, RomImages};
+use crate::rom::{ROM_SIZE, RomImages, UNIVERSAL_ROM_SIZE};
 use crate::serial::SerialPorts;
 use crate::video::Video;
 use crate::winchester::{Wd1002, WinchesterDisk};
@@ -60,7 +60,7 @@ impl BusOperation {
 /// Device selected by a bus transfer on the current board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BusDevice {
-    /// The 2732 at U42. Writes in its aperture are discarded.
+    /// The original 2732 or Universal 2764 monitor EPROM.
     MonitorRom,
     /// Main DRAM.
     Ram,
@@ -108,7 +108,7 @@ struct VideoCycle {
 /// A Kaypro 10 with memory, video, serial I/O, and disk controllers.
 pub struct Kaypro10 {
     cpu: Z80a,
-    monitor_rom: [u8; ROM_SIZE],
+    monitor_rom: Box<[u8]>,
     video: Video,
     video_cycle: Option<VideoCycle>,
     floppy: Wd1793,
@@ -183,13 +183,19 @@ impl Kaypro10 {
         self.system_latch & BANK_BIT != 0
     }
 
+    /// Identify the Universal board selected by an 8 KiB monitor image.
+    #[must_use]
+    pub fn uses_universal_board(&self) -> bool {
+        self.monitor_rom.len() == UNIVERSAL_ROM_SIZE
+    }
+
     /// Inspect a byte using the current CPU memory map.
     #[must_use]
     pub fn read_memory(&self, address: u16) -> u8 {
         let index = usize::from(address);
         if self.rom_at(address) {
-            // U42 sees A0–A11. U50 selects it using only A15 and BANK.
-            self.monitor_rom[index & (ROM_SIZE - 1)]
+            // The 2732 sees A0–A11. The Universal 2764 also sees A12.
+            self.monitor_rom[index & (self.monitor_rom.len() - 1)]
         } else {
             self.ram[index]
         }
@@ -277,19 +283,16 @@ impl Kaypro10 {
             Some(BusOperation::OpcodeFetch | BusOperation::MemoryRead) => {
                 self.read_memory(before.address)
             }
-            Some(BusOperation::IoRead) if is_system_port(before.address) => {
-                // U5 reports the printer status pin in place of latch bit 6.
-                // An unconnected printer input is high in this board model.
-                self.system_latch | PRINTER_STATUS_BIT
+            Some(BusOperation::IoRead) => {
+                match self.io_device(BusOperation::IoRead, before.address) {
+                    // The system input buffer substitutes the printer status for bit 6.
+                    BusDevice::SystemPort => self.system_latch | PRINTER_STATUS_BIT,
+                    BusDevice::Floppy | BusDevice::Winchester | BusDevice::Serial => {
+                        self.peripheral_read_data
+                    }
+                    _ => video_data,
+                }
             }
-            Some(BusOperation::IoRead)
-                if is_floppy_port(before.address)
-                    || is_winchester_port(before.address)
-                    || is_serial_port(before.address) =>
-            {
-                self.peripheral_read_data
-            }
-            Some(BusOperation::IoRead) => video_data,
             _ if before.m1 && before.iorq => self.interrupt_vector,
             _ => OPEN_BUS,
         };
@@ -309,30 +312,8 @@ impl Kaypro10 {
             return None;
         }
         let completed_video_cycle = self.video_cycle.take().is_some();
-        if matches!(current, Some(BusOperation::IoRead | BusOperation::IoWrite))
-            && is_video_port(after.address)
-        {
-            self.video_cycle = Some(VideoCycle {
-                started: self.edges,
-                read_data: OPEN_BUS,
-            });
-        } else if current == Some(BusOperation::IoWrite) && is_system_port(after.address) {
-            // U6 enables U11 when the first system-port write opens the latch.
-            self.system_latch = after.data;
-            self.floppy.set_latch(after.data);
-            // Adapter U1 inverts U11 D1 to the WD1002-HDO's active-low MR.
-            self.winchester
-                .set_reset(after.data & WINCHESTER_RESET_BIT != 0, self.edges);
-        } else if current == Some(BusOperation::IoRead) {
-            // Sample peripheral registers once and hold the byte through the strobe.
-            if is_floppy_port(after.address) {
-                self.peripheral_read_data = self.floppy.read_register(after.address);
-            } else if is_winchester_port(after.address) {
-                self.peripheral_read_data =
-                    self.winchester.read_register(after.address, self.edges);
-            } else if is_serial_port(after.address) {
-                self.peripheral_read_data = self.serial.read(after.address);
-            }
+        if let Some(operation @ (BusOperation::IoRead | BusOperation::IoWrite)) = current {
+            self.start_io(operation, after);
         }
 
         let operation = previous?;
@@ -369,6 +350,30 @@ impl Kaypro10 {
         })
     }
 
+    /// Start a selected I/O strobe and hold any sampled data through the read.
+    fn start_io(&mut self, operation: BusOperation, pins: CpuOutputs) {
+        let device = self.io_device(operation, pins.address);
+        if matches!(device, BusDevice::Crtc | BusDevice::VideoRam) {
+            self.video_cycle = Some(VideoCycle {
+                started: self.edges,
+                read_data: OPEN_BUS,
+            });
+        } else if operation == BusOperation::IoWrite && device == BusDevice::SystemPort {
+            self.system_latch = pins.data;
+            self.floppy.set_latch(pins.data);
+            // The adapter inverts system-latch D1 to the WD1002-HDO's active-low reset.
+            self.winchester
+                .set_reset(pins.data & WINCHESTER_RESET_BIT != 0, self.edges);
+        } else if operation == BusOperation::IoRead {
+            self.peripheral_read_data = match device {
+                BusDevice::Floppy => self.floppy.read_register(pins.address),
+                BusDevice::Winchester => self.winchester.read_register(pins.address, self.edges),
+                BusDevice::Serial => self.serial.read(pins.address),
+                _ => OPEN_BUS,
+            };
+        }
+    }
+
     /// Clock U33/U30's shared phi2 and WAIT pulse for the selected access.
     fn clock_video_bus(&mut self, pins: CpuOutputs) -> (u8, bool) {
         let Some(cycle) = &mut self.video_cycle else {
@@ -395,59 +400,35 @@ impl Kaypro10 {
     /// Resolve the board device for a memory or I/O cycle.
     fn bus_device(&self, operation: BusOperation, address: u16) -> BusDevice {
         match operation {
-            BusOperation::IoRead | BusOperation::IoWrite if is_system_port(address) => {
-                BusDevice::SystemPort
-            }
-            BusOperation::IoRead | BusOperation::IoWrite if is_floppy_port(address) => {
-                BusDevice::Floppy
-            }
-            BusOperation::IoRead | BusOperation::IoWrite if is_winchester_port(address) => {
-                BusDevice::Winchester
-            }
-            BusOperation::IoRead | BusOperation::IoWrite if is_serial_port(address) => {
-                BusDevice::Serial
-            }
-            BusOperation::IoWrite if is_baud_port(address) => BusDevice::SerialBaud,
-            BusOperation::IoRead | BusOperation::IoWrite if is_video_port(address) => {
-                if address & 2 != 0 {
-                    BusDevice::VideoRam
-                } else {
-                    BusDevice::Crtc
-                }
-            }
-            BusOperation::IoRead | BusOperation::IoWrite => BusDevice::UnmodeledIo,
+            BusOperation::IoRead | BusOperation::IoWrite => self.io_device(operation, address),
             _ if self.rom_at(address) => BusDevice::MonitorRom,
             _ => BusDevice::Ram,
         }
     }
-}
 
-/// U19's system-port output decodes A7 and A4–A2; the other lines are aliases.
-fn is_system_port(address: u16) -> bool {
-    address & 0x009c == 0x0014
-}
-
-/// U12 selects U74 with A7 low and A4–A2 equal to 100.
-fn is_floppy_port(address: u16) -> bool {
-    address & 0x009c == 0x0010
+    /// Decode the normal port bank and the independent Winchester adapter.
+    fn io_device(&self, operation: BusOperation, address: u16) -> BusDevice {
+        if is_winchester_port(address) {
+            return BusDevice::Winchester;
+        }
+        // On the Universal board, A5 enables U27 for the PIO and optional RTC.
+        // It disables U26, so those addresses do not mirror the base ports.
+        if self.uses_universal_board() && address & 0x20 != 0 {
+            return BusDevice::UnmodeledIo;
+        }
+        match address & 0x009c {
+            0x0014 => BusDevice::SystemPort,
+            0x0010 => BusDevice::Floppy,
+            0x0004 | 0x000c => BusDevice::Serial,
+            0x0000 | 0x0008 if operation == BusOperation::IoWrite => BusDevice::SerialBaud,
+            0x001c if address & 2 != 0 => BusDevice::VideoRam,
+            0x001c => BusDevice::Crtc,
+            _ => BusDevice::UnmodeledIo,
+        }
+    }
 }
 
 /// The adapter's Y0 output selects the task file for A7 high and A6–A3 low.
 fn is_winchester_port(address: u16) -> bool {
     address & 0x00f8 == 0x0080
-}
-
-/// U19 selects SIO1 at $04–$07 and SIO2 at $0C–$0F.
-fn is_serial_port(address: u16) -> bool {
-    address & 0x0094 == 0x0004
-}
-
-/// U19 and U3 drive the baud strobes at $00–$03 and $08–$0B.
-fn is_baud_port(address: u16) -> bool {
-    address & 0x0094 == 0
-}
-
-/// U19 drives VIDCS for A7 low and A4–A2 high.
-fn is_video_port(address: u16) -> bool {
-    address & 0x009c == 0x001c
 }

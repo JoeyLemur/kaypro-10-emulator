@@ -194,4 +194,5 @@ ERR responses. The certified export matched the quick-format export
 byte for byte and cold-booted to `A0>` after the CP/M diskette 1 reload.
 
 The same archive's Disk Exerciser (`TEST.COM`) checks for monitor
-version 2.00 or later and exits at launch with the 1.9E baseline.
+version 2.00 or later. The [Universal monitor procedure](universal-boot.md#run-the-disk-exerciser)
+uses the unmodified program to test Winchester volumes A: and B:.

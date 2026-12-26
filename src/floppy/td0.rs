@@ -9,6 +9,7 @@ use super::disk::{Encoding, FloppyDisk, Sector, SectorData, SectorId, Track, inv
 
 const END_OF_TRACKS: u8 = 0xff;
 const COMMENT: u8 = 0x80;
+const SINGLE_DENSITY: u8 = 0x80;
 const MISSING_DATA: u8 = 0x30; // DOS allocation skip or no data address mark.
 const MISSING_ID: u8 = 0x40;
 const MAX_DATA_SIZE_CODE: u8 = 6;
@@ -72,8 +73,9 @@ fn read_tracks(
     if has_comment {
         read_comment(&mut input)?;
     }
-    let mut tracks = BTreeMap::new();
+    let mut track_records = BTreeMap::new();
     let mut bytes = Vec::new();
+    let mut track_density_present = false;
     loop {
         let [count] = field::<1>(&mut input)?;
         if count == END_OF_TRACKS {
@@ -86,16 +88,13 @@ fn read_tracks(
                 "invalid TeleDisk track {cylinder}/{head} checksum"
             )));
         }
-        if head >= sides || tracks.contains_key(&(cylinder, head)) {
+        if head >= sides || track_records.contains_key(&(cylinder, head)) {
             return Err(invalid_image(format!(
                 "invalid or duplicate TeleDisk track {cylinder}/{head}"
             )));
         }
-        let encoding = if (density | head_flags) & 0x80 != 0 {
-            Encoding::Fm
-        } else {
-            Encoding::Mfm
-        };
+        let single_density = head_flags & SINGLE_DENSITY != 0;
+        track_density_present |= single_density;
         let mut sectors = Vec::with_capacity(usize::from(count));
         for _ in 0..count {
             if let Some(sector) = read_sector(&mut input, &mut bytes).map_err(|error| {
@@ -107,10 +106,28 @@ fn read_tracks(
                 sectors.push(sector);
             }
         }
-        tracks.insert((cylinder, head), Track::new(encoding, sectors)?);
+        track_records.insert((cylinder, head), (single_density, sectors));
     }
-    if tracks.is_empty() {
+    if track_records.is_empty() {
         return Err(invalid_image("TeleDisk image contains no tracks"));
+    }
+    // Older archives used only the disk-wide FM flag. When track-level
+    // FM marks exist, use the track headers to preserve mixed density.
+    let all_single_density = !track_density_present && density & SINGLE_DENSITY != 0;
+    let mut tracks = BTreeMap::new();
+    for (position, (single_density, sectors)) in track_records {
+        let encoding = if single_density || all_single_density {
+            Encoding::Fm
+        } else {
+            Encoding::Mfm
+        };
+        let track = Track::new(encoding, sectors).map_err(|error| {
+            invalid_image(format!(
+                "TeleDisk track {}/{}: {error}",
+                position.0, position.1
+            ))
+        })?;
+        tracks.insert(position, track);
     }
     Ok(FloppyDisk::from_tracks(bytes, tracks))
 }

@@ -54,11 +54,15 @@ Within either archive type, sectors may use literal data, a repeated
 byte pair, or mixed runs of literals and patterns. The loader checks the
 header, comment, track, and stored data checksums. A sector with a missing
 ID field is passed over so it cannot match a WD1793 sector search. The
+loader uses per-track FM/MFM flags when explicit FM tracks are present.
+It uses the global FM flag for archives without explicit FM track marks.
+The Kaypro 10 G reload disk uses MFM data tracks and an extra FM track
+despite setting the global FM flag. The
 same drive rate and sector size limits apply as for ImageDisk. Legacy
 1.x advanced compression and split-volume archives are unsupported.
 The signature also identifies TD0 on files whose length differs from
 the fixed raw size.
-[TeleDisk format notes](https://old-file-viewer.bobpritchett.com/docs/teledisk-format/) · [Sydex track and sector flags](https://bitsavers.trailing-edge.com/pdf/sydex/Teledisk_1.05_Sep88.pdf#page=17) · [CP/M 2.2H boot verification](cpm-boot.md)
+[TeleDisk format notes](https://old-file-viewer.bobpritchett.com/docs/teledisk-format/) · [Mixed-density discussion in the ImageDisk manual](https://oldcomputers.dyndns.org/public/pub/manuals/imd.pdf#page=40) · [Sydex track and sector flags](https://bitsavers.trailing-edge.com/pdf/sydex/Teledisk_1.05_Sep88.pdf#page=17) · [CP/M 2.2H boot verification](cpm-boot.md)
 
 The raw geometry follows the Kaypro disk layout. The loaders generate
 index and address marks and approximate the gaps between sectors.

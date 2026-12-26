@@ -1,7 +1,7 @@
-//! Validate the 81-180 bus with synthetic firmware and the production CPU.
+//! Validate the Kaypro 10 bus with synthetic firmware and the production CPU.
 
 use kayproemu::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
-use kayproemu::rom::{ROM_SIZE, RomImages};
+use kayproemu::rom::{ROM_SIZE, RomImages, UNIVERSAL_ROM_SIZE};
 
 #[test]
 fn reset_releases_into_the_mirrored_monitor_aperture() {
@@ -36,6 +36,49 @@ fn reset_releases_into_the_mirrored_monitor_aperture() {
             wait_states: 0,
         })
     );
+}
+
+#[test]
+fn universal_monitor_decodes_a12_and_keeps_optional_ports_separate() {
+    let mut monitor = [0; UNIVERSAL_ROM_SIZE];
+    monitor[..3].copy_from_slice(&[0xc3, 0x00, 0x10]); // JP 1000h
+    let program = [
+        0x3e, 0x85, 0xd3, 0x54, // Enable ROM through the A6 system-port mirror.
+        0xaf, 0xd3, 0x34, // A5 selects the optional port bank and leaves BANK high.
+        0xd3, 0x20, // PIO address must not alias the baud-rate latch.
+        0xdb, 0x24, // RTC is unpopulated.
+        0x32, 0x00, 0x80, // Save the open-bus value to high RAM.
+        0x76,
+    ];
+    monitor[0x1000..][..program.len()].copy_from_slice(&program);
+    let mut machine = Kaypro10::new(RomImages::universal(monitor, [0; ROM_SIZE]));
+    assert!(machine.uses_universal_board());
+    for base in (0..0x8000).step_by(UNIVERSAL_ROM_SIZE) {
+        assert_eq!(machine.read_memory(base), 0xc3);
+        assert_eq!(machine.read_memory(base + 0x1000), 0x3e);
+    }
+
+    let ports: Vec<_> = (0..300)
+        .filter_map(|_| machine.tick())
+        .filter(|transfer| {
+            matches!(
+                transfer.operation,
+                BusOperation::IoRead | BusOperation::IoWrite
+            )
+        })
+        .map(|transfer| (transfer.address as u8, transfer.device))
+        .collect();
+    assert_eq!(
+        ports,
+        [
+            (0x54, BusDevice::SystemPort),
+            (0x34, BusDevice::UnmodeledIo),
+            (0x20, BusDevice::UnmodeledIo),
+            (0x24, BusDevice::UnmodeledIo),
+        ]
+    );
+    assert!(machine.monitor_rom_selected());
+    assert_eq!(machine.read_memory(0x8000), 0xff);
 }
 
 #[test]

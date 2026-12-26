@@ -6,8 +6,9 @@ and Linux as additional targets. [SDL3 platform support](https://wiki.libsdl.org
 
 ## Run the headless boot trace
 
-Choose both ROM images at launch. Each file must be a raw 4 KiB image for
-the 81-180 board. Change the two paths to use another compatible ROM pair.
+Choose both raw ROM images at launch. A 4 KiB boot image selects the
+original 81-180 board. An 8 KiB boot image such as `81-478.u42` selects
+the Universal board. Both use a 4 KiB character ROM.
 
 ```sh
 cargo run --release --locked -- \
@@ -45,6 +46,8 @@ The [CP/M boot procedure](docs/cpm-boot.md) shows how to reload a scratch
 Winchester and reach `A0>` using `--screen`.
 Use the [diagnostic floppy procedure](docs/diagnostics.md) to mount
 `k10hdiag.img` as C: after the Winchester boots.
+Use the [Universal monitor procedure](docs/universal-boot.md) to boot
+CP/M 2.2u1 and run the Disk Exerciser.
 
 ## CPU core
 
