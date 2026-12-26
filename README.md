@@ -15,10 +15,11 @@ cargo run --release --locked -- \
   --character-rom roms/81-187.u31
 ```
 
-The current machine executes the monitor up to its first read from an
-unmodeled peripheral. The supplied pair reaches the 6545 status read at
-port `$1C`. See the [81-180 board notes](docs/board-81-180.md) and the
-[captured boot trace](docs/traces/81-302-reset.csv).
+The trace runs until its T-state budget expires or the monitor reads an
+unmodeled peripheral. The supplied ROMs initialize the 6545 at 80×25
+characters and clear both video RAM planes. The headless video model
+provides a digital raster and counts the external wait states.
+[Video notes](docs/video-81-180.md) · [Captured boot trace](docs/traces/81-302-video.csv)
 
 ## CPU core
 
@@ -86,11 +87,9 @@ The pin tests exercise half-cycle edges, interrupts, and wait states separately.
 
 ## Machine roadmap
 
-1. Implement the 6545 video subsystem and its wait states so the monitor can
-   complete display initialization.
-2. Implement keyboard and serial I/O, then the floppy and
+1. Implement keyboard and serial I/O, then the floppy and
    hard disk interfaces. Verify a CP/M boot with the corresponding images.
-3. Add the SDL3 frontend and verify native desktop builds on macOS, Windows,
+2. Add the SDL3 frontend and verify native desktop builds on macOS, Windows,
    and Linux.
 
 Keep firmware, disk images and reference scans local unless their terms

@@ -10,10 +10,11 @@ use kayproemu::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
 use kayproemu::rom::RomImages;
 
 const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--t-states COUNT]\n\
-Run a headless monitor boot trace. COUNT defaults to 1000000.\n\
+Run a headless monitor boot trace. COUNT defaults to 2500000.\n\
 Trace reset, initial memory transfers, and I/O through the first unmodeled I/O read.";
-const DEFAULT_T_STATES: u64 = 1_000_000;
+const DEFAULT_T_STATES: u64 = 2_500_000;
 const TRACED_MEMORY_TRANSFERS: u64 = 16;
+const TRACED_VIDEO_TRANSFERS: u64 = 96;
 
 /// Paths to firmware selected for this run and the trace time limit.
 struct Options {
@@ -92,11 +93,16 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
     writeln!(output, "# Kaypro 10 81-180, 4 MHz, clock edges from reset")?;
     writeln!(
         output,
-        "# first {TRACED_MEMORY_TRANSFERS} memory transfers plus I/O, data shown for system-port transfers and I/O reads"
+        "# first {TRACED_MEMORY_TRANSFERS} memory and {TRACED_VIDEO_TRANSFERS} video transfers plus other I/O"
     )?;
-    writeln!(output, "edge,operation,address,data,device,last_m1,bank")?;
-    writeln!(output, "0,reset-assert,,,,,rom")?;
+    writeln!(
+        output,
+        "edge,operation,address,data,device,last_m1,bank,wait_t"
+    )?;
+    writeln!(output, "0,reset-assert,,,,,rom,0")?;
     let mut memory_transfers = 0;
+    let mut video_transfers = 0;
+    let mut video_wait_states = 0;
     let mut last_fetch = None;
     let mut stop = "time budget";
 
@@ -104,11 +110,23 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
         let in_reset = machine.reset_active();
         let transfer = machine.tick();
         if in_reset && !machine.reset_active() {
-            writeln!(output, "{},reset-release,,,,,rom", machine.elapsed_edges())?;
+            writeln!(
+                output,
+                "{},reset-release,,,,,rom,0",
+                machine.elapsed_edges()
+            )?;
         }
         let Some(transfer) = transfer else { continue };
         match transfer.operation {
-            BusOperation::IoRead | BusOperation::IoWrite => {}
+            BusOperation::IoRead | BusOperation::IoWrite => {
+                if matches!(transfer.device, BusDevice::Crtc | BusDevice::VideoRam) {
+                    video_transfers += 1;
+                    video_wait_states += u64::from(transfer.wait_states);
+                    if video_transfers > TRACED_VIDEO_TRANSFERS {
+                        continue;
+                    }
+                }
+            }
             operation => {
                 memory_transfers += 1;
                 if operation == BusOperation::OpcodeFetch {
@@ -134,10 +152,51 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
         output,
         "# stopped at edge {}: {stop}, {memory_transfers} memory transfers",
         machine.elapsed_edges()
+    )?;
+    writeln!(
+        output,
+        "# video I/O: {video_transfers} transfers, {video_wait_states} external T-states"
+    )?;
+    write_video_summary(output, machine)
+}
+
+/// Summarize the programmed geometry, completed SRAM writes, and ROM glyphs.
+fn write_video_summary(mut output: impl Write, machine: &Kaypro10) -> io::Result<()> {
+    let video = machine.video();
+    let timing = video.timing();
+    let [character_writes, attribute_writes] = video.ram_writes();
+    let spaces = video
+        .characters()
+        .iter()
+        .filter(|&&byte| byte == b' ')
+        .count();
+    let nonzero_attributes = video.attributes().iter().filter(|&&byte| byte != 0).count();
+    let space_dots: u32 = (0..16)
+        .map(|row| video.glyph_row(b' ', row).count_ones())
+        .sum();
+    let letter_dots: u32 = (0..16)
+        .map(|row| video.glyph_row(b'A', row).count_ones())
+        .sum();
+    writeln!(
+        output,
+        "# video timing: {} columns, {} rows, {} lines per character, {} CCLKs per line, {} lines per frame",
+        timing.columns,
+        timing.rows,
+        timing.character_height,
+        timing.line_clocks,
+        timing.frame_lines,
+    )?;
+    writeln!(
+        output,
+        "# video RAM: {character_writes} character writes, {attribute_writes} attribute writes, {spaces} spaces, {nonzero_attributes} nonzero attributes"
+    )?;
+    writeln!(
+        output,
+        "# character ROM lit dots: space={space_dots}, A={letter_dots}"
     )
 }
 
-/// Write a CSV row with data only for latch activity and I/O reads.
+/// Write a CSV row without copying firmware or video RAM contents.
 fn write_transfer(
     mut output: impl Write,
     transfer: BusTransfer,
@@ -155,6 +214,8 @@ fn write_transfer(
         BusDevice::MonitorRom => "monitor",
         BusDevice::Ram => "ram",
         BusDevice::SystemPort => "system-port",
+        BusDevice::Crtc => "crtc",
+        BusDevice::VideoRam => "video-ram",
         BusDevice::UnmodeledIo => "unmodeled-io",
     };
     let bank = if rom_selected { "rom" } else { "ram" };
@@ -164,14 +225,16 @@ fn write_transfer(
         transfer.edge, transfer.address
     )?;
     // Some devices receive ROM tables verbatim during initialization.
-    if transfer.device == BusDevice::SystemPort || transfer.operation == BusOperation::IoRead {
+    if transfer.device == BusDevice::SystemPort
+        || (transfer.operation == BusOperation::IoRead && transfer.device != BusDevice::VideoRam)
+    {
         write!(output, "{:02x}", transfer.data)?;
     }
     write!(output, ",{device},")?;
     if let Some(address) = last_fetch {
         write!(output, "{address:04x}")?;
     }
-    writeln!(output, ",{bank}")
+    writeln!(output, ",{bank},{}", transfer.wait_states)
 }
 
 fn main() -> ExitCode {

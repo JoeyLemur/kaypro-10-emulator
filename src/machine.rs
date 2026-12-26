@@ -1,7 +1,8 @@
-//! Digital reset, main memory, and system port of the Kaypro 10 81-180 board.
+//! CPU bus and devices of the Kaypro 10 81-180 board.
 
 use crate::cpu::{CpuInputs, CpuOutputs, Z80a};
 use crate::rom::{ROM_SIZE, RomImages};
+use crate::video::Video;
 
 const RAM_SIZE: usize = 65_536;
 const HIGH_RAM_START: u16 = 0x8000;
@@ -61,6 +62,10 @@ pub enum BusDevice {
     Ram,
     /// The system output latch and input buffer at U11 and U5.
     SystemPort,
+    /// The 6545 address, status, or data port.
+    Crtc,
+    /// Video access with A1 enabling the external SRAM latches.
+    VideoRam,
     /// A port without a device model. Reads return `0xff`.
     UnmodeledIo,
 }
@@ -78,12 +83,22 @@ pub struct BusTransfer {
     pub address: u16,
     /// Data on the bus immediately before the strobe ended.
     pub data: u8,
+    /// External T-states inserted by the board during this transfer.
+    pub wait_states: u8,
 }
 
-/// A Kaypro 10 with its monitor ROM, main RAM, and system port wired to the CPU.
+/// The system-clock synchronizer for one selected video-port transfer.
+struct VideoCycle {
+    started: u64,
+    read_data: u8,
+}
+
+/// A Kaypro 10 with its memory, system port, and video wired to the CPU.
 pub struct Kaypro10 {
     cpu: Z80a,
-    roms: RomImages,
+    monitor_rom: [u8; ROM_SIZE],
+    video: Video,
+    video_cycle: Option<VideoCycle>,
     ram: Box<[u8]>,
     system_latch: u8,
     reset_edges: u8,
@@ -96,7 +111,9 @@ impl Kaypro10 {
     pub fn new(roms: RomImages) -> Self {
         Self {
             cpu: Z80a::new(),
-            roms,
+            monitor_rom: roms.monitor,
+            video: Video::new(roms.character),
+            video_cycle: None,
             ram: vec![0; RAM_SIZE].into_boxed_slice(),
             system_latch: OPEN_BUS,
             reset_edges: RESET_EDGES,
@@ -110,6 +127,8 @@ impl Kaypro10 {
     /// uses a fixed digital pulse and abstracts the RC charging interval.
     pub fn reset(&mut self) {
         self.cpu.reset();
+        self.video.reset();
+        self.video_cycle = None;
         // /RST clears U6, disabling the U11 outputs. R17 pulls BANK high
         // until the first system-port write enables U11 again.
         self.system_latch = OPEN_BUS;
@@ -140,7 +159,7 @@ impl Kaypro10 {
         let index = usize::from(address);
         if self.rom_at(address) {
             // U42 sees A0–A11. U50 selects it using only A15 and BANK.
-            self.roms.monitor[index & (ROM_SIZE - 1)]
+            self.monitor_rom[index & (ROM_SIZE - 1)]
         } else {
             self.ram[index]
         }
@@ -149,7 +168,13 @@ impl Kaypro10 {
     /// Borrow the character-generator EPROM for the video subsystem.
     #[must_use]
     pub fn character_rom(&self) -> &[u8; ROM_SIZE] {
-        &self.roms.character
+        self.video.character_rom()
+    }
+
+    /// Inspect the video controller, SRAM, and current raster output.
+    #[must_use]
+    pub fn video(&self) -> &Video {
+        &self.video
     }
 
     /// Advance one board clock edge and report a completed data transfer.
@@ -159,13 +184,16 @@ impl Kaypro10 {
     /// cycle. The system latch responds as soon as its write strobe asserts.
     pub fn tick(&mut self) -> Option<BusTransfer> {
         self.edges += 1;
-        if self.reset_active() {
+        let in_reset = self.reset_active();
+        self.video.tick(in_reset);
+        if in_reset {
             self.reset_edges -= 1;
             return None;
         }
 
         let before = self.cpu.outputs();
         let previous = BusOperation::from_pins(before);
+        let (video_data, wait) = self.clock_video_bus(before);
         let read_data = match previous {
             Some(BusOperation::OpcodeFetch | BusOperation::MemoryRead) => {
                 self.read_memory(before.address)
@@ -175,10 +203,12 @@ impl Kaypro10 {
                 // An unconnected printer input is high in this board model.
                 self.system_latch | PRINTER_STATUS_BIT
             }
+            Some(BusOperation::IoRead) => video_data,
             _ => OPEN_BUS,
         };
         let after = self.cpu.tick(CpuInputs {
             data: read_data,
+            wait,
             ..CpuInputs::default()
         });
         let current = BusOperation::from_pins(after);
@@ -186,7 +216,15 @@ impl Kaypro10 {
         if current == previous {
             return None;
         }
-        if current == Some(BusOperation::IoWrite) && is_system_port(after.address) {
+        let completed_video_cycle = self.video_cycle.take().is_some();
+        if matches!(current, Some(BusOperation::IoRead | BusOperation::IoWrite))
+            && is_video_port(after.address)
+        {
+            self.video_cycle = Some(VideoCycle {
+                started: self.edges,
+                read_data: OPEN_BUS,
+            });
+        } else if current == Some(BusOperation::IoWrite) && is_system_port(after.address) {
             // U6 enables U11 when the first system-port write opens the latch.
             self.system_latch = after.data;
         }
@@ -206,7 +244,26 @@ impl Kaypro10 {
             device,
             address: before.address,
             data,
+            wait_states: u8::from(completed_video_cycle),
         })
+    }
+
+    /// Clock U33/U30's shared phi2 and WAIT pulse for the selected access.
+    fn clock_video_bus(&mut self, pins: CpuOutputs) -> (u8, bool) {
+        let Some(cycle) = &mut self.video_cycle else {
+            return (OPEN_BUS, false);
+        };
+        // VIDCS first asserts on T2 rise. U33 sees it on the following
+        // rising edge and holds phi2 (and WAIT) for one CPU clock.
+        let elapsed = self.edges - cycle.started;
+        if elapsed == 4 {
+            if pins.read {
+                cycle.read_data = self.video.read_port(pins.address as u8);
+            } else {
+                self.video.write_port(pins.address as u8, pins.data);
+            }
+        }
+        (cycle.read_data, (2..4).contains(&elapsed))
     }
 
     /// Bank 1 disables normal DRAM access in the monitor aperture.
@@ -220,6 +277,13 @@ impl Kaypro10 {
             BusOperation::IoRead | BusOperation::IoWrite if is_system_port(address) => {
                 BusDevice::SystemPort
             }
+            BusOperation::IoRead | BusOperation::IoWrite if is_video_port(address) => {
+                if address & 2 != 0 {
+                    BusDevice::VideoRam
+                } else {
+                    BusDevice::Crtc
+                }
+            }
             BusOperation::IoRead | BusOperation::IoWrite => BusDevice::UnmodeledIo,
             _ if self.rom_at(address) => BusDevice::MonitorRom,
             _ => BusDevice::Ram,
@@ -230,4 +294,9 @@ impl Kaypro10 {
 /// U19's system-port output decodes A7 and A4–A2; the other lines are aliases.
 fn is_system_port(address: u16) -> bool {
     address & 0x009c == 0x0014
+}
+
+/// U19 drives VIDCS for A7 low and A4–A2 high.
+fn is_video_port(address: u16) -> bool {
+    address & 0x009c == 0x001c
 }

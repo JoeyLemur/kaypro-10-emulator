@@ -33,8 +33,54 @@ fn reset_releases_into_the_mirrored_monitor_aperture() {
             device: BusDevice::MonitorRom,
             address: 0,
             data: 0,
+            wait_states: 0,
         })
     );
+}
+
+#[test]
+fn video_aliases_stretch_each_io_cycle_by_one_external_t_state() {
+    let program = [
+        0x3e, 0x08, 0xd3, 0x7c, // Select R8 through a VIDCS mirror.
+        0x3e, 0x48, 0xd3, 0x3d, // Enable transparent blanking updates.
+        0x3e, 0x1f, 0xd3, 0x1c, // Select the update strobe register.
+        0x3e, 0xa5, 0xd3, 0x5f, // Write character RAM through a mirror.
+        0xdb, 0x9c, // A7 high leaves the video decoder disabled.
+        0x76, // HALT
+    ];
+    let mut monitor = [0; ROM_SIZE];
+    monitor[..program.len()].copy_from_slice(&program);
+    let mut machine = Kaypro10::new(RomImages::new(monitor, [0; ROM_SIZE]));
+
+    let ports: Vec<_> = (0..320)
+        .filter_map(|_| machine.tick())
+        .filter(|transfer| {
+            matches!(
+                transfer.operation,
+                BusOperation::IoRead | BusOperation::IoWrite
+            )
+        })
+        .map(|transfer| {
+            (
+                transfer.edge,
+                transfer.address,
+                transfer.device,
+                transfer.wait_states,
+            )
+        })
+        .collect();
+    assert_eq!(
+        ports,
+        [
+            (44, 0x087c, BusDevice::Crtc, 1),
+            (82, 0x483d, BusDevice::Crtc, 1),
+            (120, 0x1f1c, BusDevice::Crtc, 1),
+            (158, 0xa55f, BusDevice::VideoRam, 1),
+            (180, 0xa59c, BusDevice::UnmodeledIo, 0),
+        ]
+    );
+    assert_eq!(machine.video().characters()[0], 0xa5);
+    assert_eq!(machine.video().ram_writes(), [1, 0]);
 }
 
 #[test]
