@@ -244,6 +244,11 @@ impl Kaypro10 {
         self.winchester.insert_disk(disk)
     }
 
+    /// Acknowledge a successful host save of the mounted Winchester.
+    pub fn mark_hard_disk_saved(&mut self) {
+        self.winchester.mark_disk_saved();
+    }
+
     /// Inspect the Winchester controller and mounted disk.
     #[must_use]
     pub fn winchester(&self) -> &Wd1002 {

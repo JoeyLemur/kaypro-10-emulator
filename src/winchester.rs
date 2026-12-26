@@ -164,10 +164,17 @@ impl Wd1002 {
         self.disk.replace(disk)
     }
 
-    /// Inspect the mounted disk, including writes made since it was loaded.
+    /// Inspect the mounted disk, including guest writes.
     #[must_use]
     pub fn disk(&self) -> Option<&WinchesterDisk> {
         self.disk.as_ref()
+    }
+
+    /// Acknowledge a host save without disturbing a guest disk command.
+    pub(crate) fn mark_disk_saved(&mut self) {
+        if let Some(disk) = &mut self.disk {
+            disk.mark_saved();
+        }
     }
 
     /// Inspect the controller's INTRQ output without acknowledging it.

@@ -301,10 +301,15 @@ impl WinchesterDisk {
         true
     }
 
-    /// Return whether a guest write changed a payload, layout or sector mark.
+    /// Return whether a guest write changed the disk since loading or saving.
     #[must_use]
     pub fn has_changes(&self) -> bool {
         self.changed
+    }
+
+    /// Mark the current payload and sector metadata as saved.
+    pub(super) fn mark_saved(&mut self) {
+        self.changed = false;
     }
 }
 

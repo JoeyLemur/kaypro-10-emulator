@@ -18,8 +18,8 @@ use kayproemu::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
 use kayproemu::serial::SerialPort;
 use kayproemu::video::Video;
 
-use crate::{Options, save_hard_disk};
-use controls::{Action, Session};
+use crate::Options;
+use controls::{Action, PickerStatus, QuitAction, Session};
 use preferences::Preferences;
 
 const REFRESH_INTERVAL: Duration = Duration::from_nanos(16_666_667);
@@ -49,13 +49,16 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         .high_pixel_density()
         .build()
         .map_err(sdl_error)?;
-    window.set_minimum_size(800, 350).map_err(sdl_error)?;
+    window
+        .set_minimum_size(controls::MIN_WIDTH, 350)
+        .map_err(sdl_error)?;
     let mut canvas = create_renderer(window, None).map_err(sdl_error)?;
     video.text_input().start(canvas.window());
     let creator = canvas.texture_creator();
     let mut texture = None;
     let mut events = sdl.event_pump().map_err(sdl_error)?;
     let mut picker = None;
+    let mut auto_export = options.save_hard_disk.as_deref();
     let mut hover = None;
     let mut last_frame = Instant::now();
     let mut remainder = 0;
@@ -63,11 +66,14 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
     controls::report_startup_notices(canvas.window(), &notices);
     'frames: loop {
         let mut skip_clock = picker.is_some();
+        let mut wants_quit = false;
         for event in events.poll_iter() {
-            if close_requested(&event) {
-                break 'frames;
+            if picker.is_some() || wants_quit {
+                continue;
             }
-            if picker.is_some() {
+            if close_requested(&event) {
+                wants_quit = true;
+                skip_clock = true;
                 continue;
             }
             match event {
@@ -96,11 +102,20 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
                 }
             }
         }
-        if picker
-            .as_ref()
-            .is_some_and(|panel| panel.complete(&mut session, canvas.window()))
-        {
-            picker = None;
+        if wants_quit {
+            match controls::request_quit(&session, canvas.window(), &mut auto_export) {
+                Ok(QuitAction::Close) => break 'frames,
+                Ok(QuitAction::Stay) => {}
+                Ok(QuitAction::Save(panel)) => picker = Some(panel),
+                Err(error) => controls::report_error(canvas.window(), error),
+            }
+        }
+        if let Some(panel) = &picker {
+            match panel.complete(&mut session, canvas.window()) {
+                PickerStatus::Pending => {}
+                PickerStatus::Finished => picker = None,
+                PickerStatus::Quit => break 'frames,
+            }
         }
 
         let now = Instant::now();
@@ -119,7 +134,7 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         draw(&mut canvas, &creator, &mut texture, &session, hover)?;
         thread::sleep(REFRESH_INTERVAL.saturating_sub(now.elapsed()));
     }
-    save_hard_disk(options.save_hard_disk.as_deref(), session.winchester())
+    Ok(())
 }
 
 /// Handle window closure and the macOS quit shortcut before guest input.

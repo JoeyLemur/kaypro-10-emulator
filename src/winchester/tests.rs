@@ -150,6 +150,10 @@ fn write_long_commits_payload_and_bad_ecc_only_after_all_516_bytes() {
         &controller.disk().unwrap().as_bytes()[..SECTOR_BYTES],
         &payload
     );
+    controller.mark_disk_saved();
+    assert!(!controller.disk().unwrap().has_changes());
+    assert_eq!(controller.status(), READY);
+    assert!(controller.intrq());
 
     let mut saved = Vec::new();
     controller.disk().unwrap().write_image(&mut saved).unwrap();

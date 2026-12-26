@@ -37,6 +37,9 @@ Launch with `target/release/kayproemu --gui` to choose media in the window.
 - **Character ROM** selects the raw 4 KiB character-generator image.
 - **Winchester** selects a raw 10 MiB Kaypro hard disk image or an emulator
   export with sector metadata. Choose the image that matches the monitor ROM.
+- **Save As** writes the current Winchester to a new file, including any
+  sector metadata. The saved copy becomes the selected image immediately and
+  is restored on the next launch. This also clears a staged Winchester change.
 - **Mount Floppy** opens a picker for a raw 400 KiB Kaypro image, ImageDisk
   (`.imd`), or TeleDisk (`.td0`). **Eject** removes the current floppy.
   After changing disks at the CP/M prompt, press Control-C so CP/M logs in
@@ -56,11 +59,19 @@ media and lets you select a replacement. `--boot-rom`, `--character-rom`, and
 `--hard-disk` override saved paths for a single launch. Floppy selections are
 per session. [SDL preference path](https://wiki.libsdl.org/SDL3/SDL_GetPrefPath)
 
-Disk writes are kept in memory. Ejecting a modified floppy or replacing a
-modified disk asks whether to discard its writes. With `--save-hard-disk
-NEWFILE`, closing the window normally exports the mounted Winchester, including
-an image chosen in the GUI or restored from settings. The source image stays
-read-only. [SDL3 native file dialog](https://wiki.libsdl.org/SDL3/SDL_ShowOpenFileDialog)
+Guest writes modify the disk copies in memory. Use a new filename for each
+**Save As**. The source image stays read-only. When closing
+the window or pressing Command-Q with unsaved Winchester changes, choose
+**Save As and Quit**, **Discard and Quit**, or **Cancel**. Canceling the save
+panel or encountering an error leaves the session open. Quit also prompts
+before dropping floppy writes, including when you save the Winchester on exit.
+Ejecting a modified floppy or replacing a modified disk asks whether to discard
+its writes. [SDL3 native save dialog](https://wiki.libsdl.org/SDL3/SDL_ShowSaveFileDialog)
+
+Launching the GUI with `--save-hard-disk NEWFILE` requests an automatic
+Winchester export on quit. If the export fails, the window stays open and you
+can save to a different path through the GUI. The command-line export leaves
+the remembered image path as selected in the window.
 
 ## Boot either monitor
 
@@ -123,3 +134,16 @@ with isolated preference directories. For each monitor, a second process
 launched without any ROM or disk arguments, restored the three paths, and
 booted from the selected Winchester to `A0>`. Each restored image exported
 byte-for-byte and matched its source scratch image.
+
+To check Winchester writes across a restart, boot CP/M and enter
+`PIP ROUNDTRP.TXT=CON:` at `A0>`. Enter a line of text, press Return, then
+press Control-Z to finish the file. Use **Save As** and quit, or choose
+**Save As and Quit** when closing the window. Launch with `--gui` and enter
+`TYPE ROUNDTRP.TXT` to read the contents from the saved image.
+
+On macOS, this check used toolbar **Save As** with `81-302.u42` and
+**Save As and Quit** with `81-478.u42`. Each restart restored the saved copy,
+and `TYPE ROUNDTRP.TXT` displayed the line written before quitting. Tests used
+automated dialog responses to cancel a quit prompt and a save panel before
+saving successfully. Both source images still matched their originals. A
+separate smoke test opened the native Save As dialog.
