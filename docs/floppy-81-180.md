@@ -30,10 +30,11 @@ applies the interrupt gate as a digital level.
 
 ## Supported disk images
 
-Mount either format with `--floppy FILE`.
+Mount an image with `--floppy FILE`.
 
 | Format | Layout |
 | --- | --- |
+| TeleDisk (`.td0`, case-insensitive) | Single-volume normal (`TD`) and 2.x advanced (`td`) images. The loader preserves FM/MFM track density, physical sector order, cylinder/head IDs, and unavailable, deleted, and bad-CRC flags. |
 | ImageDisk (`.imd`, case-insensitive) | Single- or double-sided images. The loader preserves track density, sector order, mapped cylinder and head IDs, and sector sizes from 128 to 1,024 bytes. It decodes literal and fill-compressed sectors and retains unavailable, deleted, and bad-CRC flags. |
 | Raw Kaypro MFM | Exactly 409,600 bytes. Store ten 512-byte sectors per head across 40 cylinders and two heads in cylinder, head, then ascending sector-ID order. Head 0 uses IDs 0–9 and head 1 uses IDs 10–19. The on-disk ID side byte is zero on both heads. |
 
@@ -45,7 +46,18 @@ identifies IMD without its extension when the file length differs from
 the fixed raw size. The decoder is implemented from the public-domain
 file format specification. [ImageDisk manual, format specification](https://oldcomputers-ddns.org/public/pub/manuals/imd.pdf#page=29) · [ImageDisk manual, rate translation](https://oldcomputers-ddns.org/public/pub/manuals/imd.pdf#page=13)
 
-The raw geometry follows the Kaypro disk layout. Both loaders generate
+TeleDisk 2.x advanced compression uses LZSS with adaptive Huffman codes.
+Within either archive type, sectors may use literal data, a repeated
+byte pair, or mixed runs of literals and patterns. The loader checks the
+header, comment, track, and stored data checksums. A sector with a missing
+ID field is passed over so it cannot match a WD1793 sector search. The
+same drive rate and sector size limits apply as for ImageDisk. Legacy
+1.x advanced compression and split-volume archives are unsupported.
+The signature also identifies TD0 on files whose length differs from
+the fixed raw size.
+[TeleDisk format notes](https://old-file-viewer.bobpritchett.com/docs/teledisk-format/) · [Sydex track and sector flags](https://bitsavers.trailing-edge.com/pdf/sydex/Teledisk_1.05_Sep88.pdf#page=17) · [CP/M 2.2H boot verification](cpm-boot.md)
+
+The raw geometry follows the Kaypro disk layout. The loaders generate
 index and address marks and approximate the gaps between sectors.
 [Kaypro 10 User Guide, disk geometry](https://retronik.silicium.org/DOCUMENTS/Info/Kaypro/NLS%20Kaypro%2010%20User%20Guide%20%28NLS%201983.05%29.pdf#page=43) · [Kaypro double-sided sector IDs](https://heathkit.garlanger.com/periodicals/Stauncher/1989/Staunch-12.pdf#page=3)
 
@@ -54,7 +66,7 @@ multiple Read/Write Sector, Read Address, Read Track, and Force
 Interrupt. Read Track streams the generated layout. Write Track decodes
 the MFM format tokens and commits a complete track on raw media if the
 result fits the raw Kaypro geometry. Sector writes and deleted-data
-marks live in the mounted copy in memory for either format. The CLI
+marks live in the mounted copy in memory. The CLI
 opens the input image read-only and discards changes on exit.
 
 ## Monitor boot verification

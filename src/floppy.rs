@@ -2,6 +2,7 @@
 
 mod disk;
 mod imd;
+mod td0;
 
 pub use disk::{FloppyDisk, IMAGE_BYTES};
 

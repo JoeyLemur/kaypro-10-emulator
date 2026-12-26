@@ -52,7 +52,7 @@ pub(super) fn read(mut input: impl BufRead) -> io::Result<FloppyDisk> {
     if tracks.is_empty() {
         return Err(invalid_image("ImageDisk image contains no tracks"));
     }
-    Ok(FloppyDisk::from_imd_tracks(bytes, tracks))
+    Ok(FloppyDisk::from_tracks(bytes, tracks))
 }
 
 fn skip_comment(input: &mut impl BufRead) -> io::Result<()> {

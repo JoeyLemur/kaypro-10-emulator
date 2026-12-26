@@ -61,7 +61,10 @@ an aborted command. [WD1002 command and sector buffer model](https://www.tiffe.d
 four heads, and 17 sectors of 512 bytes each. Store payloads in cylinder,
 head, then ascending sector-ID order. Cylinders, heads, and sector IDs
 all start at zero. The CLI opens the source image read-only. Sector
-writes and format changes stay in memory for the run.
+writes and format changes affect the mounted copy. Use
+`--save-hard-disk NEWFILE` to export the current sector payloads at the
+end of the run. The export requires a new path and uses the same raw
+layout, which stores sector data only.
 [Kaypro 10 drive geometry and system cylinders](https://www.bitsavers.org/pdf/kaypro/Kaypro_10_Users_Guide_1983.pdf#page=51) · [ST-212 sector geometry](https://community.element14.com/members-area/personalblogs/b/blog/posts/kaypro-10-with-mfm-hard-drive-reader-emulator?pifragment-7298=2)
 
 ## Monitor boot verification

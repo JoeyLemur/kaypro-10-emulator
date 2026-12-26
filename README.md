@@ -22,8 +22,8 @@ provides a digital raster and counts the external wait states.
 [Video notes](docs/video-81-180.md) · [Captured boot trace](docs/traces/81-302-video.csv)
 
 The WD1793 serves one floppy drive and sends DRQ and INTRQ through the
-Z80's HALT-gated NMI circuit. Use `--floppy FILE` to mount an ImageDisk
-(`.imd`) image or a raw 400 KiB double-sided Kaypro image. Use
+Z80's HALT-gated NMI circuit. Use `--floppy FILE` to mount TeleDisk (`.td0`),
+ImageDisk (`.imd`), or raw 400 KiB double-sided Kaypro media. Use
 `--t-states 21832000` with the synthetic image described in the floppy notes
 to trace the monitor through Read Address.
 [Floppy notes](docs/floppy-81-180.md) · [Floppy initialization trace](docs/traces/81-302-floppy.csv)
@@ -36,8 +36,13 @@ reproducible monitor run with a synthetic disk.
 
 The two Z80 SIOs provide asynchronous serial I/O and the J5 keyboard
 interface. Use `--keyboard-byte HEX` to queue a keyboard byte in a headless
-run. Repeat the option for additional bytes.
+run. Repeat the option for additional bytes. Use `--keyboard-at COUNT`
+to schedule subsequent bytes at a particular T-state after reset.
 [Serial notes](docs/serial-81-180.md) · [Serial initialization trace](docs/traces/81-302-serial.csv)
+
+The Kaypro 10 CP/M 2.2H System Load disk boots from `disks/k10hload.td0`.
+The [CP/M boot procedure](docs/cpm-boot.md) shows how to reload a scratch
+Winchester and reach `A0>` using `--screen`.
 
 ## CPU core
 
@@ -105,9 +110,8 @@ The pin tests exercise half-cycle edges, interrupts, and wait states separately.
 
 ## Machine roadmap
 
-1. Verify a CP/M boot with the corresponding disk images.
-2. Add the SDL3 frontend and verify native desktop builds on macOS, Windows,
-   and Linux.
+Add the SDL3 frontend and verify native desktop builds on macOS, Windows,
+and Linux.
 
 Keep firmware, disk images and reference scans local unless their terms
 permit redistribution. See [third-party notices](THIRD_PARTY.md).

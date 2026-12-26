@@ -6,7 +6,7 @@ use std::io::{self, BufReader, Read};
 use std::ops::Range;
 use std::path::Path;
 
-use super::imd;
+use super::{imd, td0};
 
 pub(super) const CYLINDERS: u8 = 40;
 const HEADS: u8 = 2;
@@ -189,7 +189,7 @@ impl Track {
 
 /// A mounted sector image, with track order and address fields available to the controller.
 ///
-/// Both raw Kaypro and ImageDisk media can be read and written in memory.
+/// Raw Kaypro, ImageDisk, and TeleDisk media can be read and written in memory.
 pub struct FloppyDisk {
     bytes: Vec<u8>,
     tracks: BTreeMap<(u8, u8), Track>,
@@ -198,7 +198,7 @@ pub struct FloppyDisk {
 }
 
 impl FloppyDisk {
-    /// Load a raw Kaypro or ImageDisk image without opening the source for writing.
+    /// Load a raw Kaypro, ImageDisk, or TeleDisk image without opening it for writing.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
         Self::load_file(path)
@@ -215,6 +215,12 @@ impl FloppyDisk {
         if imd_extension {
             return imd::read(input);
         }
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("td0"))
+        {
+            return td0::read(input);
+        }
         if length != IMAGE_BYTES as u64 {
             // Keep the length-based raw contract, including raw data that
             // happens to start with the IMD signature.
@@ -223,6 +229,9 @@ impl FloppyDisk {
             input.read_exact(&mut signature[..prefix_len])?;
             if signature == *b"IMD " {
                 return imd::read(signature.as_slice().chain(input));
+            }
+            if matches!(&signature[..2], b"TD" | b"td") {
+                return td0::read(signature.as_slice().chain(input));
             }
             return Err(raw_length_error());
         }
@@ -272,7 +281,12 @@ impl FloppyDisk {
         imd::read(bytes)
     }
 
-    pub(super) fn from_imd_tracks(bytes: Vec<u8>, tracks: BTreeMap<(u8, u8), Track>) -> Self {
+    /// Mount a TeleDisk image, preserving the physical order of its sector IDs.
+    pub fn from_td0(bytes: &[u8]) -> io::Result<Self> {
+        td0::read(bytes)
+    }
+
+    pub(super) fn from_tracks(bytes: Vec<u8>, tracks: BTreeMap<(u8, u8), Track>) -> Self {
         Self {
             bytes,
             tracks,
@@ -283,9 +297,9 @@ impl FloppyDisk {
 
     /// Borrow the current sector payloads, including guest writes.
     ///
-    /// For raw disks this is the original file layout. For ImageDisk this is
-    /// decoded payloads in input track and sector-map order, with zero-filled
-    /// slots for unavailable sectors. It does not include ImageDisk metadata.
+    /// For raw disks this is the original file layout. For structured images
+    /// this is decoded payloads in input track and sector order, with
+    /// zero-filled slots for unavailable sectors. Image metadata is omitted.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
@@ -414,7 +428,7 @@ impl FloppyDisk {
 
 fn raw_length_error() -> io::Error {
     invalid_image(format!(
-        "expected a {IMAGE_BYTES}-byte raw Kaypro floppy image or an IMD image"
+        "expected a {IMAGE_BYTES}-byte raw Kaypro floppy image, IMD, or TD0"
     ))
 }
 

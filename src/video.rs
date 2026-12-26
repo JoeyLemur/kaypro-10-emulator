@@ -141,6 +141,18 @@ impl Video {
         &self.vram[VIDEO_PLANE_SIZE..]
     }
 
+    /// Read a visible character cell using the CRTC's active display address.
+    ///
+    /// This returns the character byte before glyph and attribute rendering.
+    #[must_use]
+    pub fn display_character(&self, row: u16, column: u16) -> Option<u8> {
+        let timing = self.timing();
+        (row < timing.rows && column < timing.columns).then(|| {
+            let address = usize::from(self.scan_address(row, column));
+            self.vram[address & (VIDEO_PLANE_SIZE - 1)]
+        })
+    }
+
     /// Return completed SRAM writes since power-on, characters then attributes.
     #[must_use]
     pub fn ram_writes(&self) -> [u64; 2] {

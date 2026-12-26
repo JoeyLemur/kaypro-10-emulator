@@ -1,7 +1,8 @@
-//! Headless monitor boot trace for the Kaypro 10.
+//! Headless boot trace and console snapshot for the Kaypro 10.
 
 use std::env;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -10,17 +11,25 @@ use kayproemu::floppy::FloppyDisk;
 use kayproemu::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
 use kayproemu::rom::RomImages;
 use kayproemu::serial::SerialPort;
+use kayproemu::video::Video;
 use kayproemu::winchester::WinchesterDisk;
 
-const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--hard-disk FILE] [--keyboard-byte HEX] [--t-states COUNT]\n\
-Run a headless monitor boot trace. COUNT defaults to 2500000.\n\
-Floppy images may be ImageDisk (.imd) or raw 400 KiB Kaypro media.\n\
-Hard disk images are raw 10 MB Kaypro Winchester media.\n\
-Repeat --keyboard-byte to queue keyboard bytes in hexadecimal.\n\
-Trace reset, initial memory transfers, and I/O through the first unmodeled I/O read.";
+const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen]\n\
+Run a headless boot. --t-states defaults to 2500000.\n\
+Floppy images may be TeleDisk (.td0), ImageDisk (.imd), or raw 400 KiB Kaypro media.\n\
+Hard disk images are raw 10 MB Kaypro Winchester media. --save-hard-disk exports the mounted payloads to a new file.\n\
+Repeat --keyboard-byte to queue keyboard bytes in hexadecimal. --keyboard-at sets the T-state for subsequent bytes (default 0).\n\
+Use --screen to print the final video text display after the full budget.\n\
+The default trace shows reset, initial memory transfers, and I/O through the first unmodeled I/O read.";
 const DEFAULT_T_STATES: u64 = 2_500_000;
 const TRACED_MEMORY_TRANSFERS: u64 = 16;
 const TRACED_VIDEO_TRANSFERS: u64 = 96;
+
+/// A byte to enqueue on the keyboard's serial link at an emulated edge.
+struct KeyboardInput {
+    edge: u64,
+    byte: u8,
+}
 
 /// Paths to firmware selected for this run and the trace time limit.
 struct Options {
@@ -28,8 +37,10 @@ struct Options {
     character_rom: PathBuf,
     floppy: Option<PathBuf>,
     hard_disk: Option<PathBuf>,
-    keyboard: Vec<u8>,
+    save_hard_disk: Option<PathBuf>,
+    keyboard: Vec<KeyboardInput>,
     edge_budget: u64,
+    screen: bool,
 }
 
 impl Options {
@@ -39,8 +50,11 @@ impl Options {
         let mut character_rom = None;
         let mut floppy = None;
         let mut hard_disk = None;
+        let mut save_hard_disk = None;
         let mut keyboard = Vec::new();
+        let mut keyboard_edge = 0;
         let mut t_states = None;
+        let mut screen = false;
         while let Some(option) = arguments.next() {
             let flag = option.to_string_lossy();
             match flag.as_ref() {
@@ -56,6 +70,19 @@ impl Options {
                 "--hard-disk" if hard_disk.is_none() => {
                     hard_disk = Some(PathBuf::from(option_value(&mut arguments, &flag)?));
                 }
+                "--save-hard-disk" if save_hard_disk.is_none() => {
+                    save_hard_disk = Some(PathBuf::from(option_value(&mut arguments, &flag)?));
+                }
+                "--keyboard-at" => {
+                    let value = option_value(&mut arguments, &flag)?;
+                    keyboard_edge = value
+                        .to_str()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .and_then(|count| count.checked_mul(2))
+                        .ok_or_else(|| {
+                            argument_error("--keyboard-at needs a valid T-state count")
+                        })?;
+                }
                 "--keyboard-byte" => {
                     let value = option_value(&mut arguments, &flag)?;
                     let byte = value
@@ -64,7 +91,10 @@ impl Options {
                         .ok_or_else(|| {
                             argument_error("--keyboard-byte needs a hexadecimal byte")
                         })?;
-                    keyboard.push(byte);
+                    keyboard.push(KeyboardInput {
+                        edge: keyboard_edge,
+                        byte,
+                    });
                 }
                 "--t-states" if t_states.is_none() => {
                     let value = option_value(&mut arguments, &flag)?;
@@ -75,9 +105,15 @@ impl Options {
                         .ok_or_else(|| argument_error("--t-states needs a positive integer"))?;
                     t_states = Some(count);
                 }
+                "--screen" if !screen => screen = true,
                 _ => return Err(argument_error(format!("unexpected option '{flag}'"))),
             }
         }
+        if save_hard_disk.is_some() && hard_disk.is_none() {
+            return Err(argument_error("--save-hard-disk needs --hard-disk"));
+        }
+        // Keep the order of bytes scheduled for the same edge.
+        keyboard.sort_by_key(|input| input.edge);
         let edge_budget = t_states
             .unwrap_or(DEFAULT_T_STATES)
             .checked_mul(2)
@@ -88,8 +124,10 @@ impl Options {
                 .ok_or_else(|| argument_error("--character-rom is required"))?,
             floppy,
             hard_disk,
+            save_hard_disk,
             keyboard,
             edge_budget,
+            screen,
         })
     }
 }
@@ -120,18 +158,82 @@ fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     if let Some(path) = options.hard_disk {
         machine.insert_hard_disk(WinchesterDisk::load(path)?);
     }
-    for byte in options.keyboard {
+    let mut output = BufWriter::new(io::stdout().lock());
+    if options.screen {
+        let mut keyboard = options.keyboard.as_slice();
+        for _ in 0..options.edge_budget {
+            tick_with_keyboard(&mut machine, &mut keyboard);
+        }
+        write_screen(&mut output, machine.video())?;
+    } else {
+        trace_boot(
+            &mut machine,
+            options.edge_budget,
+            &options.keyboard,
+            &mut output,
+        )?;
+    }
+    output.flush()?;
+    if let Some(path) = options.save_hard_disk {
+        let disk = machine.winchester().disk().expect("validated disk option");
+        File::create_new(&path)
+            .and_then(|mut file| file.write_all(disk.as_bytes()))
+            .map_err(|error| {
+                io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+            })?;
+    }
+    Ok(())
+}
+
+/// Deliver due keyboard input before advancing the board by one edge.
+fn tick_with_keyboard(
+    machine: &mut Kaypro10,
+    keyboard: &mut &[KeyboardInput],
+) -> Option<BusTransfer> {
+    while let Some((input, rest)) = keyboard.split_first() {
+        if input.edge > machine.elapsed_edges() {
+            break;
+        }
         machine
             .serial_mut()
-            .queue_receive(SerialPort::Keyboard, byte);
+            .queue_receive(SerialPort::Keyboard, input.byte);
+        *keyboard = rest;
     }
-    let mut output = BufWriter::new(io::stdout().lock());
-    trace_boot(&mut machine, options.edge_budget, &mut output)?;
-    output.flush()
+    machine.tick()
+}
+
+/// Print the visible text cells, with a placeholder for custom glyphs.
+fn write_screen(mut output: impl Write, video: &Video) -> io::Result<()> {
+    let timing = video.timing();
+    let mut lines = Vec::with_capacity(usize::from(timing.rows));
+    for row in 0..timing.rows {
+        let mut line = String::with_capacity(usize::from(timing.columns));
+        for column in 0..timing.columns {
+            let byte = video.display_character(row, column).unwrap_or(b' ');
+            line.push(if (b' '..=b'~').contains(&byte) {
+                char::from(byte)
+            } else {
+                '.'
+            });
+        }
+        line.truncate(line.trim_end_matches(' ').len());
+        lines.push(line);
+    }
+    if let Some(last) = lines.iter().rposition(|line| !line.is_empty()) {
+        for line in &lines[..=last] {
+            writeln!(output, "{line}")?;
+        }
+    }
+    Ok(())
 }
 
 /// Trace the boot until firmware first needs a peripheral read or time expires.
-fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) -> io::Result<()> {
+fn trace_boot(
+    machine: &mut Kaypro10,
+    edge_budget: u64,
+    mut keyboard: &[KeyboardInput],
+    mut output: impl Write,
+) -> io::Result<()> {
     writeln!(output, "# Kaypro 10 81-180, 4 MHz, clock edges from reset")?;
     writeln!(
         output,
@@ -158,7 +260,7 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
 
     for _ in 0..edge_budget {
         let in_reset = machine.reset_active();
-        let transfer = machine.tick();
+        let transfer = tick_with_keyboard(machine, &mut keyboard);
         if in_reset && !machine.reset_active() {
             writeln!(
                 output,
