@@ -1,6 +1,7 @@
 //! CPU bus and devices of the Kaypro 10 81-180 board.
 
 use crate::cpu::{CpuInputs, CpuOutputs, Z80a};
+use crate::floppy::{FloppyDisk, Wd1793};
 use crate::rom::{ROM_SIZE, RomImages};
 use crate::video::Video;
 
@@ -66,6 +67,8 @@ pub enum BusDevice {
     Crtc,
     /// Video access with A1 enabling the external SRAM latches.
     VideoRam,
+    /// The four WD1793 registers at U74.
+    Floppy,
     /// A port without a device model. Reads return `0xff`.
     UnmodeledIo,
 }
@@ -93,12 +96,14 @@ struct VideoCycle {
     read_data: u8,
 }
 
-/// A Kaypro 10 with its memory, system port, and video wired to the CPU.
+/// A Kaypro 10 with memory, video, and floppy control wired to the CPU.
 pub struct Kaypro10 {
     cpu: Z80a,
     monitor_rom: [u8; ROM_SIZE],
     video: Video,
     video_cycle: Option<VideoCycle>,
+    floppy: Wd1793,
+    floppy_read_data: u8,
     ram: Box<[u8]>,
     system_latch: u8,
     reset_edges: u8,
@@ -114,6 +119,8 @@ impl Kaypro10 {
             monitor_rom: roms.monitor,
             video: Video::new(roms.character),
             video_cycle: None,
+            floppy: Wd1793::new(),
+            floppy_read_data: OPEN_BUS,
             ram: vec![0; RAM_SIZE].into_boxed_slice(),
             system_latch: OPEN_BUS,
             reset_edges: RESET_EDGES,
@@ -129,6 +136,8 @@ impl Kaypro10 {
         self.cpu.reset();
         self.video.reset();
         self.video_cycle = None;
+        self.floppy.reset();
+        self.floppy_read_data = OPEN_BUS;
         // /RST clears U6, disabling the U11 outputs. R17 pulls BANK high
         // until the first system-port write enables U11 again.
         self.system_latch = OPEN_BUS;
@@ -177,6 +186,24 @@ impl Kaypro10 {
         &self.video
     }
 
+    /// Mount a raw floppy image and return the previous image with its writes.
+    pub fn insert_floppy(&mut self, disk: FloppyDisk) -> Option<FloppyDisk> {
+        self.floppy.insert_disk(disk)
+    }
+
+    /// Inspect the controller's registers, request lines, and mounted disk.
+    #[must_use]
+    pub fn floppy(&self) -> &Wd1793 {
+        &self.floppy
+    }
+
+    /// Return the asserted state of the Z80's active-low floppy NMI input.
+    #[must_use]
+    pub fn floppy_nmi_asserted(&self) -> bool {
+        // U43 NORs the two requests. U40 ORs the result with active-low HALT.
+        self.cpu.outputs().halt && (self.floppy.drq() || self.floppy.intrq())
+    }
+
     /// Advance one board clock edge and report a completed data transfer.
     ///
     /// The clock runs during reset with the CPU held idle. Between other
@@ -188,9 +215,16 @@ impl Kaypro10 {
         self.video.tick(in_reset);
         if in_reset {
             self.reset_edges -= 1;
+            if self.reset_edges == 0 {
+                self.floppy.release_reset();
+            }
             return None;
         }
 
+        // U74's 1 MHz clock advances once per four 4 MHz CPU T-states.
+        if self.edges.is_multiple_of(8) {
+            self.floppy.tick();
+        }
         let before = self.cpu.outputs();
         let previous = BusOperation::from_pins(before);
         let (video_data, wait) = self.clock_video_bus(before);
@@ -203,12 +237,14 @@ impl Kaypro10 {
                 // An unconnected printer input is high in this board model.
                 self.system_latch | PRINTER_STATUS_BIT
             }
+            Some(BusOperation::IoRead) if is_floppy_port(before.address) => self.floppy_read_data,
             Some(BusOperation::IoRead) => video_data,
             _ => OPEN_BUS,
         };
         let after = self.cpu.tick(CpuInputs {
             data: read_data,
             wait,
+            nmi: self.floppy_nmi_asserted(),
             ..CpuInputs::default()
         });
         let current = BusOperation::from_pins(after);
@@ -227,12 +263,19 @@ impl Kaypro10 {
         } else if current == Some(BusOperation::IoWrite) && is_system_port(after.address) {
             // U6 enables U11 when the first system-port write opens the latch.
             self.system_latch = after.data;
+            self.floppy.set_latch(after.data);
+        } else if current == Some(BusOperation::IoRead) && is_floppy_port(after.address) {
+            // The falling /RE edge acknowledges the request once. Keep the
+            // byte stable through the rest of the CPU read strobe.
+            self.floppy_read_data = self.floppy.read_register(after.address);
         }
 
         let operation = previous?;
         let device = self.bus_device(operation, before.address);
         if operation == BusOperation::MemoryWrite && device == BusDevice::Ram {
             self.ram[usize::from(before.address)] = before.data;
+        } else if operation == BusOperation::IoWrite && device == BusDevice::Floppy {
+            self.floppy.write_register(before.address, before.data);
         }
         let data = match operation {
             BusOperation::MemoryWrite | BusOperation::IoWrite => before.data,
@@ -277,6 +320,9 @@ impl Kaypro10 {
             BusOperation::IoRead | BusOperation::IoWrite if is_system_port(address) => {
                 BusDevice::SystemPort
             }
+            BusOperation::IoRead | BusOperation::IoWrite if is_floppy_port(address) => {
+                BusDevice::Floppy
+            }
             BusOperation::IoRead | BusOperation::IoWrite if is_video_port(address) => {
                 if address & 2 != 0 {
                     BusDevice::VideoRam
@@ -294,6 +340,11 @@ impl Kaypro10 {
 /// U19's system-port output decodes A7 and A4–A2; the other lines are aliases.
 fn is_system_port(address: u16) -> bool {
     address & 0x009c == 0x0014
+}
+
+/// U12 selects U74 with A7 low and A4–A2 equal to 100.
+fn is_floppy_port(address: u16) -> bool {
+    address & 0x009c == 0x0010
 }
 
 /// U19 drives VIDCS for A7 low and A4–A2 high.

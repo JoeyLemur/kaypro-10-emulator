@@ -21,6 +21,12 @@ characters and clear both video RAM planes. The headless video model
 provides a digital raster and counts the external wait states.
 [Video notes](docs/video-81-180.md) · [Captured boot trace](docs/traces/81-302-video.csv)
 
+The WD1793 serves one floppy drive and sends DRQ and INTRQ through the
+Z80's HALT-gated NMI circuit. Use `--floppy FILE` to mount a raw 400 KiB
+double-sided Kaypro image. Use `--t-states 21832000` with the synthetic
+image described in the floppy notes to trace the monitor through Read Address.
+[Floppy notes](docs/floppy-81-180.md) · [Floppy initialization trace](docs/traces/81-302-floppy.csv)
+
 ## CPU core
 
 The Z80A runs at 4 MHz on the Kaypro 10. The CPU library advances one clock
@@ -87,8 +93,8 @@ The pin tests exercise half-cycle edges, interrupts, and wait states separately.
 
 ## Machine roadmap
 
-1. Implement keyboard and serial I/O, then the floppy and
-   hard disk interfaces. Verify a CP/M boot with the corresponding images.
+1. Implement the keyboard, serial I/O, and Winchester interface. Verify
+   a CP/M boot with the corresponding images.
 2. Add the SDL3 frontend and verify native desktop builds on macOS, Windows,
    and Linux.
 

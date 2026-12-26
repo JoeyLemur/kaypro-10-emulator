@@ -185,3 +185,86 @@ fn system_port_aliases_bank_the_low_half_and_warm_reset_restores_the_monitor() {
     assert_eq!(first_fetch.address, 0);
     assert_eq!(first_fetch.data, entry[0]);
 }
+
+#[test]
+fn floppy_requests_only_vector_a_halted_cpu_and_acknowledge_on_aliased_reads() {
+    use kayproemu::floppy::{FloppyDisk, IMAGE_BYTES};
+
+    let program = [
+        0x31, 0x00, 0x90, // LD SP,9000h
+        0x3e, 0xd4, 0xd3, 0x14, // Select drive 0, head 0, MFM, motor on.
+        0x3e, 0xd0, 0xd3, 0x30, // Cancel the reset-issued Restore via an alias.
+        0x3e, 0xd8, 0xd3, 0x90, // A7 prevents a Force Interrupt here.
+        0xaf, 0xd3, 0x70, // Restore. INTRQ arrives while the CPU is running.
+        0x3e, 0x99, 0x32, 0x00, 0x80, // Record we ran before taking NMI.
+        0x76, 0xdb, 0x50, // HALT, then acknowledge INTRQ through a status alias.
+        0x32, 0x01, 0x80, // Save type I status.
+        0x3e, 0xc0, 0xd3, 0x10, // Read Address.
+        0xdb, 0x30, 0xe6, 0x02, 0x28, 0xfa, // Poll status until DRQ, before HALT.
+        0x21, 0x02, 0x80, 0x01, 0x73, 0x06, // HL=8002h, B=6, C=73h (data alias).
+        0x76, 0xed, 0xa2, 0x20, 0xfb, // HALT; INI; JR NZ back to HALT.
+        0x76, 0xdb, 0x30, // HALT, then acknowledge command completion.
+        0x32, 0x08, 0x80, // Save type III status.
+        0x3e, 0x42, 0x32, 0x09, 0x80, // Signal test completion.
+        0x18, 0xfe, // JR to self.
+    ];
+    let mut monitor = [0; ROM_SIZE];
+    monitor[..program.len()].copy_from_slice(&program);
+    monitor[0x0066..0x0068].copy_from_slice(&[0xed, 0x45]); // RETN.
+    let mut machine = Kaypro10::new(RomImages::new(monitor, [0; ROM_SIZE]));
+    machine.insert_floppy(FloppyDisk::from_bytes(vec![0; IMAGE_BYTES]).unwrap());
+
+    let mut requests = Vec::new();
+    let mut was_nmi = false;
+    let mut vector_fetches = 0;
+    let mut saw_running_drq = false;
+    let mut saw_running_intrq = false;
+    for _ in 0..150_000 {
+        let transfer = machine.tick();
+        let nmi = machine.floppy_nmi_asserted();
+        let drq = machine.floppy().drq();
+        let intrq = machine.floppy().intrq();
+        if nmi && !was_nmi {
+            assert_eq!(machine.read_memory(0x8000), 0x99);
+            requests.push((drq, intrq));
+        }
+        saw_running_drq |= drq && !nmi && requests.len() == 1;
+        saw_running_intrq |= intrq && !nmi && requests.is_empty();
+        was_nmi = nmi;
+
+        if let Some(transfer) = transfer {
+            if transfer.device == BusDevice::Floppy {
+                assert_eq!(transfer.wait_states, 0);
+            }
+            if transfer.operation == BusOperation::OpcodeFetch && transfer.address == 0x0066 {
+                vector_fetches += 1;
+            }
+        }
+        if machine.read_memory(0x8009) == 0x42 {
+            break;
+        }
+    }
+    assert!(saw_running_drq && saw_running_intrq);
+    assert_eq!(
+        requests,
+        [
+            (false, true),
+            (true, false),
+            (true, false),
+            (true, false),
+            (true, false),
+            (true, false),
+            (true, false),
+            (false, true),
+        ]
+    );
+    assert_eq!(vector_fetches, requests.len());
+    assert_eq!(machine.read_memory(0x8001), 0x06); // Track zero during index.
+    assert_eq!(machine.read_memory(0x8002), 0); // Cylinder.
+    assert_eq!(machine.read_memory(0x8003), 0); // Side ID.
+    assert_eq!(machine.read_memory(0x8004), 0); // Sector ID.
+    assert_eq!(machine.read_memory(0x8005), 2); // 512-byte size code.
+    assert_eq!(machine.read_memory(0x8008), 0); // Successful Read Address.
+    assert_eq!(machine.read_memory(0x8009), 0x42);
+    assert!(!machine.floppy().intrq() && !machine.floppy().drq());
+}

@@ -4,6 +4,7 @@
 #![deny(missing_docs)]
 
 pub mod cpu;
+pub mod floppy;
 pub mod machine;
 pub mod rom;
 pub mod video;

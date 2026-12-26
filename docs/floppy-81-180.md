@@ -1,0 +1,83 @@
+# Kaypro 10 81-180 floppy controller
+
+The board wiring follows drawing 81-181, sheets 2A and 2D, in
+`reference/Kaypro_Schematics.pdf` (PDF pages 4 and 7). The controller
+registers, commands, and byte transfers follow the October 1979 FD179x
+datasheet in `reference/`. U73 is the WD9216 data separator.
+[Kaypro 10 schematics](https://retrocmp.de/kaypro/1982_Kaypro_10_83_Schematics_NLS.pdf) · [WD FD179x datasheet](https://www.bitsavers.org/components/westernDigital/FD179X-01_Data_Sheet_Oct1979.pdf) · [WD9216 data separator](https://www.bitsavers.org/components/westernDigital/_dataBooks/wd1984storageProducts_01.pdf#page=171)
+
+## Board signals
+
+| Circuit | Behavior |
+| --- | --- |
+| U12 and U74 | I/O ports `$10–$13` are mirrored at `$30–$33`, `$50–$53`, and `$70–$73`. A1:A0 select status/command, track, sector, and data. The floppy circuit adds zero external CPU wait states. |
+| U11 and J8 | D0 low selects the floppy. D2 high selects head 0 and low selects head 1. D4 high turns on the motor through U13. D5 low selects MFM double density. D1 controls Winchester reset. |
+| U74 and J8 | READY is strapped high. Index, track zero, and write protect come from the selected drive. A selected empty drive can still report track zero and complete Restore. It produces no index or data pulses. |
+| U43 and U40 | U43 NORs the active-high DRQ and INTRQ outputs. U40 ORs that result with physical `/HALT` to drive physical `/NMI`. The resulting NMI is asserted when HALT and either request are asserted. A pending request can assert NMI again if the CPU leaves HALT and later halts again. |
+| Master reset | Board reset clears pending requests. Releasing reset loads sector `$01` and starts Restore at the slowest step rate. The mounted disk and physical head position survive warm reset. |
+
+The controller advances every eight 4 MHz CPU edges. The model uses the
+1 MHz step intervals of 6, 12, 20, and 30 ms, 30 ms head settling when
+requested, a 200 ms revolution, and a 32 µs MFM byte interval. Index starts
+at a deterministic phase with a 2 ms pulse. CPU register side effects
+occur once per bus strobe. A status read acknowledges ordinary INTRQ and
+a data read or write acknowledges DRQ for its respective transfer. The
+controller reports Lost Data when a byte deadline is missed and checks
+write protect on disk writes. The model starts rotation at nominal
+speed, generates decoded bytes in place of the WD9216 signal, and
+applies the interrupt gate as a digital level.
+
+## Supported disk image
+
+`--floppy FILE` mounts a raw 409,600-byte MFM image with 40 cylinders,
+two heads, and ten 512-byte sectors per head. Store the payloads in
+cylinder order, then head order, then ascending sector ID. Head 0 uses
+IDs 0–9 and head 1 uses IDs 10–19. Both heads use zero in the on-disk
+ID side byte. The emulator generates track marks, gaps, and CRCs from
+this geometry. [Kaypro 10 User Guide, disk geometry](https://retronik.silicium.org/DOCUMENTS/Info/Kaypro/NLS%20Kaypro%2010%20User%20Guide%20%28NLS%201983.05%29.pdf#page=43) · [Kaypro double-sided sector IDs](https://heathkit.garlanger.com/periodicals/Stauncher/1989/Staunch-12.pdf#page=3)
+
+The command model covers Type I positioning and verification, single and
+multiple Read/Write Sector, Read Address, Read/Write Track, and Force
+Interrupt. Read Track streams the generated layout. Write Track decodes
+the MFM format tokens and commits a complete track if the result fits the
+raw geometry. Writes and deleted-data marks live in the mounted copy in
+memory. The CLI opens the input image read-only and discards changes on
+exit. Other disk geometries, FM, flux images, original sector interleave,
+and intentionally malformed tracks are outside the raw image model.
+
+## Monitor boot verification
+
+The [captured trace](traces/81-302-floppy.csv) uses the same ROM hashes as
+the [reset baseline](board-81-180.md#monitor-rom-reset-baseline) and a
+newly generated all-zero disk image. It collapses consecutive polls of
+the same status value at the same instruction. For data-port access it
+records only the decoded low port byte and omits the data. Each `nmi-*`
+row reports a rising assertion of the gated NMI input.
+
+```sh
+disk=$(mktemp)
+dd if=/dev/zero of="$disk" bs=512 count=800
+cargo run --release --locked -- \
+  --boot-rom roms/81-302.u42 \
+  --character-rom roms/81-187.u31 \
+  --floppy "$disk" --t-states 21832000 > /tmp/81-302-floppy.csv
+diff -u docs/traces/81-302-floppy.csv /tmp/81-302-floppy.csv
+rm "$disk"
+```
+
+| CPU edge | Observation |
+| ---: | --- |
+| 37,892,752 | The monitor writes Force Interrupt `$D0` to port `$10`. |
+| 37,892,930 | The system latch moves from `$CC` to `$DC`, turning the motor on. |
+| 41,903,496–41,903,600 | Restore `$00` completes through a HALT-gated INTRQ. Status `$04` reports track zero and BUSY clear. |
+| 42,692,992 | The monitor sees index in Type I status `$06`. |
+| 43,340,442 | The monitor issues Read Address `$C4` after selecting head 1. |
+| 43,660,856–43,662,136 | Six DRQ assertions, each 256 CPU edges apart, wake six HALTs. The monitor reads six ID bytes from port `$13`. |
+| 43,662,392–43,662,462 | INTRQ wakes the final HALT and the monitor reads status `$00`. |
+
+At 25 million T-states with the same synthetic image, the monitor also
+completes a 512-byte Read Sector from RAM-resident code, with status
+`$00` at edge 44,472,954. With no image, the first Restore follows the
+same sequence. The drive emits no index pulse, so the monitor times out
+its index poll and reaches the first unmodeled I/O read at port `$87`
+and edge 45,593,972.

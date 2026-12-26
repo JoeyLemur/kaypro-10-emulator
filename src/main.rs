@@ -6,10 +6,11 @@ use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use kayproemu::floppy::FloppyDisk;
 use kayproemu::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
 use kayproemu::rom::RomImages;
 
-const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--t-states COUNT]\n\
+const USAGE: &str = "Usage: kayproemu --boot-rom FILE --character-rom FILE [--floppy FILE] [--t-states COUNT]\n\
 Run a headless monitor boot trace. COUNT defaults to 2500000.\n\
 Trace reset, initial memory transfers, and I/O through the first unmodeled I/O read.";
 const DEFAULT_T_STATES: u64 = 2_500_000;
@@ -20,6 +21,7 @@ const TRACED_VIDEO_TRANSFERS: u64 = 96;
 struct Options {
     boot_rom: PathBuf,
     character_rom: PathBuf,
+    floppy: Option<PathBuf>,
     edge_budget: u64,
 }
 
@@ -28,6 +30,7 @@ impl Options {
     fn parse(mut arguments: impl Iterator<Item = OsString>) -> io::Result<Self> {
         let mut boot_rom = None;
         let mut character_rom = None;
+        let mut floppy = None;
         let mut t_states = None;
         while let Some(option) = arguments.next() {
             let flag = option.to_string_lossy();
@@ -37,6 +40,9 @@ impl Options {
                 }
                 "--character-rom" if character_rom.is_none() => {
                     character_rom = Some(PathBuf::from(option_value(&mut arguments, &flag)?));
+                }
+                "--floppy" if floppy.is_none() => {
+                    floppy = Some(PathBuf::from(option_value(&mut arguments, &flag)?));
                 }
                 "--t-states" if t_states.is_none() => {
                     let value = option_value(&mut arguments, &flag)?;
@@ -58,6 +64,7 @@ impl Options {
             boot_rom: boot_rom.ok_or_else(|| argument_error("--boot-rom is required"))?,
             character_rom: character_rom
                 .ok_or_else(|| argument_error("--character-rom is required"))?,
+            floppy,
             edge_budget,
         })
     }
@@ -83,6 +90,9 @@ fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     let options = Options::parse(arguments)?;
     let roms = RomImages::load(options.boot_rom, options.character_rom)?;
     let mut machine = Kaypro10::new(roms);
+    if let Some(path) = options.floppy {
+        machine.insert_floppy(FloppyDisk::load(path)?);
+    }
     let mut output = BufWriter::new(io::stdout().lock());
     trace_boot(&mut machine, options.edge_budget, &mut output)?;
     output.flush()
@@ -93,7 +103,7 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
     writeln!(output, "# Kaypro 10 81-180, 4 MHz, clock edges from reset")?;
     writeln!(
         output,
-        "# first {TRACED_MEMORY_TRANSFERS} memory and {TRACED_VIDEO_TRANSFERS} video transfers plus other I/O"
+        "# first {TRACED_MEMORY_TRANSFERS} memory and {TRACED_VIDEO_TRANSFERS} video transfers plus other I/O, with repeated floppy status polls collapsed"
     )?;
     writeln!(
         output,
@@ -103,6 +113,11 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
     let mut memory_transfers = 0;
     let mut video_transfers = 0;
     let mut video_wait_states = 0;
+    let mut drq_nmis = 0;
+    let mut intrq_nmis = 0;
+    let mut previous_poll = None;
+    let mut repeated_polls = 0;
+    let mut nmi_asserted = false;
     let mut last_fetch = None;
     let mut stop = "time budget";
 
@@ -116,9 +131,35 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
                 machine.elapsed_edges()
             )?;
         }
+        let nmi = machine.floppy_nmi_asserted();
+        if nmi && !nmi_asserted {
+            previous_poll = None;
+            let drq = machine.floppy().drq();
+            let intrq = machine.floppy().intrq();
+            drq_nmis += u64::from(drq);
+            intrq_nmis += u64::from(intrq);
+            let operation = match (drq, intrq) {
+                (true, true) => "nmi-drq-intrq",
+                (true, false) => "nmi-drq",
+                (false, true) => "nmi-intrq",
+                (false, false) => unreachable!("floppy NMI requires a request"),
+            };
+            write!(output, "{},{operation},,,floppy,", machine.elapsed_edges())?;
+            write_context(&mut output, last_fetch, machine.monitor_rom_selected(), 0)?;
+        }
+        nmi_asserted = nmi;
         let Some(transfer) = transfer else { continue };
         match transfer.operation {
             BusOperation::IoRead | BusOperation::IoWrite => {
+                let poll = (transfer.operation == BusOperation::IoRead
+                    && transfer.device == BusDevice::Floppy
+                    && transfer.address & 3 == 0)
+                    .then_some((last_fetch, transfer.address as u8, transfer.data));
+                if poll.is_some() && poll == previous_poll {
+                    repeated_polls += 1;
+                    continue;
+                }
+                previous_poll = poll;
                 if matches!(transfer.device, BusDevice::Crtc | BusDevice::VideoRam) {
                     video_transfers += 1;
                     video_wait_states += u64::from(transfer.wait_states);
@@ -157,6 +198,12 @@ fn trace_boot(machine: &mut Kaypro10, edge_budget: u64, mut output: impl Write) 
         output,
         "# video I/O: {video_transfers} transfers, {video_wait_states} external T-states"
     )?;
+    writeln!(
+        output,
+        "# floppy NMI assertions: DRQ={drq_nmis}, INTRQ={intrq_nmis}, final status={:02x}",
+        machine.floppy().status()
+    )?;
+    writeln!(output, "# repeated floppy status polls: {repeated_polls}")?;
     write_video_summary(output, machine)
 }
 
@@ -216,25 +263,44 @@ fn write_transfer(
         BusDevice::SystemPort => "system-port",
         BusDevice::Crtc => "crtc",
         BusDevice::VideoRam => "video-ram",
+        BusDevice::Floppy => "floppy",
         BusDevice::UnmodeledIo => "unmodeled-io",
     };
-    let bank = if rom_selected { "rom" } else { "ram" };
-    write!(
-        output,
-        "{},{operation},{:04x},",
-        transfer.edge, transfer.address
-    )?;
+    let floppy_data = transfer.device == BusDevice::Floppy && transfer.address & 3 == 3;
+    let address = if floppy_data {
+        // OUT (n),A also places the payload on the upper address lines.
+        transfer.address & 0xff
+    } else {
+        transfer.address
+    };
+    write!(output, "{},{operation},{:04x},", transfer.edge, address)?;
     // Some devices receive ROM tables verbatim during initialization.
-    if transfer.device == BusDevice::SystemPort
-        || (transfer.operation == BusOperation::IoRead && transfer.device != BusDevice::VideoRam)
-    {
+    let show_data = match transfer.device {
+        BusDevice::SystemPort => true,
+        // Sector and format-stream bytes can contain user data.
+        BusDevice::Floppy => !floppy_data,
+        BusDevice::VideoRam => false,
+        _ => transfer.operation == BusOperation::IoRead,
+    };
+    if show_data {
         write!(output, "{:02x}", transfer.data)?;
     }
     write!(output, ",{device},")?;
+    write_context(output, last_fetch, rom_selected, transfer.wait_states)
+}
+
+/// Append the current instruction, memory bank, and wait states to a CSV row.
+fn write_context(
+    mut output: impl Write,
+    last_fetch: Option<u16>,
+    rom_selected: bool,
+    wait_states: u8,
+) -> io::Result<()> {
+    let bank = if rom_selected { "rom" } else { "ram" };
     if let Some(address) = last_fetch {
         write!(output, "{address:04x}")?;
     }
-    writeln!(output, ",{bank},{}", transfer.wait_states)
+    writeln!(output, ",{bank},{wait_states}")
 }
 
 fn main() -> ExitCode {
