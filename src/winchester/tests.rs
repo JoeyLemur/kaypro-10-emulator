@@ -141,9 +141,11 @@ fn write_long_commits_payload_and_bad_ecc_only_after_all_516_bytes() {
     controller.write_register(0, bad_ecc[3], now);
     assert_eq!(controller.status(), STATUS_BUSY);
     assert_eq!(controller.disk().unwrap().as_bytes()[0], 0x4d);
+    assert!(!controller.disk().unwrap().has_changes());
     now = advance_busy(&mut controller);
     assert_eq!(controller.status(), READY);
     assert!(controller.intrq());
+    assert!(controller.disk().unwrap().has_changes());
     assert_eq!(
         &controller.disk().unwrap().as_bytes()[..SECTOR_BYTES],
         &payload
@@ -152,6 +154,7 @@ fn write_long_commits_payload_and_bad_ecc_only_after_all_516_bytes() {
     let mut saved = Vec::new();
     controller.disk().unwrap().write_image(&mut saved).unwrap();
     let remounted = WinchesterDisk::read_image(saved.as_slice()).unwrap();
+    assert!(!remounted.has_changes());
     let mut saved_again = Vec::new();
     remounted.write_image(&mut saved_again).unwrap();
     assert!(saved == saved_again);
@@ -168,6 +171,7 @@ fn write_long_commits_payload_and_bad_ecc_only_after_all_516_bytes() {
         controller.write_register(0, byte, now);
     }
     now = advance_busy(&mut controller);
+    assert!(controller.disk().unwrap().has_changes());
     controller.write_register(7, 0x20, now);
     advance_busy(&mut controller);
     assert_eq!(controller.status(), READY | STATUS_DRQ);

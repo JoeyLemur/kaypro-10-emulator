@@ -31,26 +31,36 @@ to quit. [Serial keyboard details](serial-81-180.md)
 
 ## Configure the emulator in the window
 
-Launch with `target/release/kayproemu --gui` to choose the ROMs in
-the window. Add `--hard-disk FILE` at launch to mount a Winchester.
-CLI ROM and floppy options can also preselect files for the session.
+Launch with `target/release/kayproemu --gui` to choose media in the window.
 
 - **Boot ROM** opens a file picker for a raw 4 KiB or 8 KiB monitor image.
 - **Character ROM** selects the raw 4 KiB character-generator image.
-  Click **Start** after selecting both. During a running session, a new
-  ROM selection takes effect on **Reset** and clears the emulated RAM.
+- **Winchester** selects a raw 10 MiB Kaypro hard disk image or an emulator
+  export with sector metadata. Choose the image that matches the monitor ROM.
 - **Mount Floppy** opens a picker for a raw 400 KiB Kaypro image, ImageDisk
   (`.imd`), or TeleDisk (`.td0`). **Eject** removes the current floppy.
   After changing disks at the CP/M prompt, press Control-C so CP/M logs in
   the new medium before writing to it.
-- **Reset** restarts the machine with its mounted disks. A reset with
-  the current ROMs preserves RAM. With a bootable floppy inserted, the
-  monitor may boot from that floppy.
+- **Start** boots the machine after both ROMs are selected. **Reset** restarts
+  a running machine. A pending ROM or Winchester selection takes effect on
+  reset and clears emulated RAM. An ordinary reset preserves RAM. With a
+  bootable floppy inserted, the monitor may boot from that floppy.
 
-The toolbar shows the selected filenames for the current session.
-Floppy writes are kept in memory. Replacing or ejecting a floppy with
-changes asks whether to discard them. `--save-hard-disk` exports the
-Winchester on normal window close. [SDL3 native file dialog](https://wiki.libsdl.org/SDL3/SDL_ShowOpenFileDialog)
+The toolbar shows the selected filenames and indicates when a reset is needed.
+The GUI saves all three ROM and Winchester paths as soon as their selections
+are accepted. On macOS they are stored in
+`~/Library/Application Support/Kayproemu/Kaypro 10/settings.json`. Launching
+again with `--gui` restores the selections and boots automatically when both
+ROMs are available. If a saved file has moved, the GUI reports the missing
+media and lets you select a replacement. `--boot-rom`, `--character-rom`, and
+`--hard-disk` override saved paths for a single launch. Floppy selections are
+per session. [SDL preference path](https://wiki.libsdl.org/SDL3/SDL_GetPrefPath)
+
+Disk writes are kept in memory. Ejecting a modified floppy or replacing a
+modified disk asks whether to discard its writes. With `--save-hard-disk
+NEWFILE`, closing the window normally exports the mounted Winchester, including
+an image chosen in the GUI or restored from settings. The source image stays
+read-only. [SDL3 native file dialog](https://wiki.libsdl.org/SDL3/SDL_ShowOpenFileDialog)
 
 ## Boot either monitor
 
@@ -106,3 +116,10 @@ floppies. CP/M listed each disk's directory. Reset returned to `A0>`
 with each monitor and its matching Winchester. Staging `81-478.u42`
 while `81-302.u42` was running left the existing guest active until
 Reset, which showed the Version 2.01 banner.
+
+A native smoke test opened the Winchester file dialog. The settings restart
+test used native SDL windows, toolbar clicks, and automated picker responses
+with isolated preference directories. For each monitor, a second process
+launched without any ROM or disk arguments, restored the three paths, and
+booted from the selected Winchester to `A0>`. Each restored image exported
+byte-for-byte and matched its source scratch image.

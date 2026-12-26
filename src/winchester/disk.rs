@@ -74,9 +74,10 @@ impl SectorAddress {
 pub struct WinchesterDisk {
     bytes: Box<[u8]>,
     tracks: Vec<TrackMetadata>,
+    changed: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct TrackMetadata {
     size: SectorSize,
     sectors: [SectorMetadata; MAX_TRACK_SECTORS],
@@ -170,6 +171,7 @@ impl WinchesterDisk {
         Ok(Self {
             bytes: bytes.into_boxed_slice(),
             tracks,
+            changed: false,
         })
     }
 
@@ -184,6 +186,7 @@ impl WinchesterDisk {
         Ok(Self {
             bytes: bytes.into_boxed_slice(),
             tracks: vec![TrackMetadata::default(); TRACKS],
+            changed: false,
         })
     }
 
@@ -256,8 +259,11 @@ impl WinchesterDisk {
         buffer: &[u8],
         ecc: Option<[u8; ECC_BYTES]>,
     ) {
-        self.bytes[address.range()].copy_from_slice(buffer);
-        self.tracks[address.track].sectors[address.id].ecc = ecc;
+        let payload = &mut self.bytes[address.range()];
+        let metadata = &mut self.tracks[address.track].sectors[address.id];
+        self.changed |= payload != buffer || metadata.ecc != ecc;
+        payload.copy_from_slice(buffer);
+        metadata.ecc = ecc;
     }
 
     pub(super) fn bad_block(&self, address: SectorAddress) -> bool {
@@ -288,9 +294,17 @@ impl WinchesterDisk {
             seen[id] = true;
             metadata.sectors[id].bad_block = flag == 0x80;
         }
-        self.bytes[track * TRACK_BYTES..(track + 1) * TRACK_BYTES].fill(0);
+        let payload = &mut self.bytes[track * TRACK_BYTES..(track + 1) * TRACK_BYTES];
+        self.changed |= self.tracks[track] != metadata || payload.iter().any(|&byte| byte != 0);
+        payload.fill(0);
         self.tracks[track] = metadata;
         true
+    }
+
+    /// Return whether a guest write changed a payload, layout or sector mark.
+    #[must_use]
+    pub fn has_changes(&self) -> bool {
+        self.changed
     }
 }
 

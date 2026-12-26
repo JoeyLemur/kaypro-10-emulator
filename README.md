@@ -8,11 +8,11 @@ Windows and Linux are additional target platforms.
 
 ```sh
 brew install sdl3 pkgconf
-cargo run --release --locked --features gui -- --gui \
-  --hard-disk /path/to/cpm2h.hd
+cargo run --release --locked --features gui -- --gui
 ```
 
-Choose the boot and character ROMs in the toolbar, then click **Start**.
+Choose the boot ROM, character ROM, and Winchester image in the toolbar,
+then click **Start**. The GUI remembers these selections between launches.
 The toolbar also mounts and ejects floppies and resets the machine.
 Resize the high-DPI window to scale the 6545 display. The bottom status
 bar shows reads and writes for the floppy and Winchester. The

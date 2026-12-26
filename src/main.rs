@@ -19,7 +19,7 @@ use kayproemu::winchester::WinchesterDisk;
 
 const USAGE: &str = "Usage: kayproemu [--boot-rom FILE] [--character-rom FILE] [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen | --gui]\n\
 Run a headless boot. --t-states defaults to 2500000.\n\
-Use --gui for the SDL3 window and ROM file pickers. Build with Cargo's gui feature. Headless runs require both ROM paths.\n\
+Use --gui for the SDL3 window and media pickers. GUI ROM and Winchester selections are remembered. Build with Cargo's gui feature. Headless runs require both ROM paths.\n\
 An 8 KiB boot ROM selects the Universal board. A 4 KiB boot ROM selects the original board.\n\
 Floppy images may be TeleDisk (.td0), ImageDisk (.imd), or raw 400 KiB Kaypro media. --floppy-at sets the insertion T-state (default 0).\n\
 Hard disk images may be raw 10 MB Kaypro Winchester media or saved images with sector metadata. --save-hard-disk exports the mounted disk to a new file.\n\
@@ -150,7 +150,7 @@ impl Options {
                 _ => return Err(argument_error(format!("unexpected option '{flag}'"))),
             }
         }
-        if save_hard_disk.is_some() && hard_disk.is_none() {
+        if mode != RunMode::Gui && save_hard_disk.is_some() && hard_disk.is_none() {
             return Err(argument_error("--save-hard-disk needs --hard-disk"));
         }
         if floppy_edge.is_some() && floppy.is_none() {
@@ -273,7 +273,9 @@ fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
 /// Export the session's disk to a new file if requested.
 fn save_hard_disk(path: Option<&Path>, disk: Option<&WinchesterDisk>) -> io::Result<()> {
     if let Some(path) = path {
-        let disk = disk.expect("validated disk option");
+        let disk = disk.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "No Winchester image to export")
+        })?;
         File::create_new(path)
             .and_then(|file| disk.write_image(file))
             .map_err(|error| {

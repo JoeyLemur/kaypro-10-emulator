@@ -1,8 +1,8 @@
 # Third-party notices
 
-The CPU core and optional SDL3 bindings are Cargo dependencies. Cargo.lock
-records the exact releases and registry checksums. The CPU adapter, timing
-programs and SDL3 frontend were written for Kayproemu.
+The CPU core, optional SDL3 bindings, and GUI settings libraries are Cargo
+dependencies. `Cargo.lock` records the exact releases and registry checksums.
+The CPU adapter, timing programs and SDL3 frontend were written for Kayproemu.
 
 | Crates | Published license |
 | --- | --- |
@@ -12,6 +12,11 @@ programs and SDL3 frontend were written for Kayproemu.
 | `sdl3` 0.24.0 | MIT |
 | `sdl3-sys` and system SDL3 | Zlib |
 | `bitflags`, `libc`, `pkg-config`, `vcpkg` | MIT OR Apache-2.0 |
+| `serde_json`, `tempfile`, `cfg-if`, `errno`, `fastrand`, `getrandom`, `itoa`, `once_cell`, `windows-link`, `windows-sys` | MIT OR Apache-2.0 |
+| `rustix`, `linux-raw-sys` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| `r-efi` | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
+| `memchr` | Unlicense OR MIT |
+| `zmij` | MIT |
 
 Kayproemu uses the MIT option for the CPU core. The source revision for the
 published crate is `90323c8d63f51eb7af7ba102ec51cd227efbba41`.

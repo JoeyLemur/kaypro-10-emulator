@@ -1,6 +1,7 @@
 //! SDL3 presentation and host input for the emulated Kaypro.
 
 mod controls;
+mod preferences;
 
 use std::io;
 use std::thread;
@@ -19,6 +20,7 @@ use kayproemu::video::Video;
 
 use crate::{Options, save_hard_disk};
 use controls::{Action, Session};
+use preferences::Preferences;
 
 const REFRESH_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const MAX_CLOCK_STEP: Duration = Duration::from_millis(100);
@@ -32,9 +34,14 @@ const DIM_PHOSPHOR: [u8; 4] = [71, 129, 89, 255];
 
 /// Run the 4 MHz machine and present the 6545 display on SDL's main thread.
 pub(crate) fn run(options: &Options) -> io::Result<()> {
-    let mut session = Session::new(options)?;
     let sdl = sdl3::init().map_err(sdl_error)?;
     let video = sdl.video().map_err(sdl_error)?;
+    let mut notices = Vec::new();
+    let path = sdl3::filesystem::get_pref_path("Kayproemu", "Kaypro 10")
+        .map_err(sdl_error)?
+        .join("settings.json");
+    let preferences = Preferences::load(path, &mut notices);
+    let mut session = Session::new(options, preferences, &mut notices)?;
     let mut window = video
         .window("Kaypro 10", 1040, 700)
         .position_centered()
@@ -42,7 +49,7 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         .high_pixel_density()
         .build()
         .map_err(sdl_error)?;
-    window.set_minimum_size(660, 350).map_err(sdl_error)?;
+    window.set_minimum_size(800, 350).map_err(sdl_error)?;
     let mut canvas = create_renderer(window, None).map_err(sdl_error)?;
     video.text_input().start(canvas.window());
     let creator = canvas.texture_creator();
@@ -53,6 +60,7 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
     let mut last_frame = Instant::now();
     let mut remainder = 0;
 
+    controls::report_startup_notices(canvas.window(), &notices);
     'frames: loop {
         let mut skip_clock = picker.is_some();
         for event in events.poll_iter() {

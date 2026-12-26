@@ -18,19 +18,21 @@ use kayproemu::machine::Kaypro10;
 use kayproemu::rom::{MonitorRom, ROM_SIZE, RomImages, load_character_rom};
 use kayproemu::winchester::WinchesterDisk;
 
-use super::{DiskActivity, sdl_error};
+use super::{DiskActivity, preferences::Preferences, sdl_error};
 use crate::{BootInput, Options};
 
 pub(super) const HEIGHT: f32 = 91.0;
 const TEXT_SIZE: f32 = 1.5;
 const TEXT_CELL: f32 = 8.0 * TEXT_SIZE;
 
-/// Selected files, running machine and any media waiting for the first boot.
+/// The running machine, selected files and media staged for the next boot.
 pub(super) struct Session<'a> {
     pub(super) machine: Option<Kaypro10>,
     pub(super) activity: DiskActivity,
     input: BootInput<'a>,
-    startup_disk: Option<WinchesterDisk>,
+    preferences: Preferences,
+    pending_disk: Option<WinchesterDisk>,
+    winchester_path: Option<PathBuf>,
     monitor: Option<(PathBuf, MonitorRom)>,
     character: Option<(PathBuf, [u8; ROM_SIZE])>,
     floppy_path: Option<PathBuf>,
@@ -38,23 +40,39 @@ pub(super) struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    /// Boot immediately when both ROMs were supplied at launch.
-    pub(super) fn new(options: &'a Options) -> io::Result<Self> {
-        let monitor = options
-            .boot_rom
-            .as_ref()
-            .map(|path| MonitorRom::load(path).map(|rom| (path.clone(), rom)))
-            .transpose()?;
-        let character = options
-            .character_rom
-            .as_ref()
-            .map(|path| load_character_rom(path).map(|rom| (path.clone(), rom)))
-            .transpose()?;
+    /// Restore saved paths, with explicit command-line choices taking precedence.
+    pub(super) fn new(
+        options: &'a Options,
+        preferences: Preferences,
+        notices: &mut Vec<String>,
+    ) -> io::Result<Self> {
+        let saved = &preferences.selections;
+        let monitor = load_selected(
+            options.boot_rom.as_deref(),
+            saved.boot_rom.as_deref(),
+            |path| MonitorRom::load(path),
+            notices,
+        )?;
+        let character = load_selected(
+            options.character_rom.as_deref(),
+            saved.character_rom.as_deref(),
+            |path| load_character_rom(path),
+            notices,
+        )?;
+        let disk = load_selected(
+            options.hard_disk.as_deref(),
+            saved.winchester.as_deref(),
+            |path| WinchesterDisk::load(path),
+            notices,
+        )?;
+        let (winchester_path, pending_disk) = disk.unzip();
         let mut session = Self {
             machine: None,
             activity: DiskActivity::default(),
             input: options.boot_input()?,
-            startup_disk: options.load_hard_disk()?,
+            preferences,
+            pending_disk,
+            winchester_path,
             monitor,
             character,
             floppy_path: options.floppy.clone(),
@@ -75,15 +93,15 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// The Winchester can be exported even if the session never started.
+    /// Export the mounted Winchester, or the selected image before the first boot.
     pub(super) fn winchester(&self) -> Option<&WinchesterDisk> {
-        self.machine
-            .as_ref()
-            .and_then(|machine| machine.winchester().disk())
-            .or(self.startup_disk.as_ref())
+        match &self.machine {
+            Some(machine) => machine.winchester().disk(),
+            None => self.pending_disk.as_ref(),
+        }
     }
 
-    /// Apply staged firmware with cleared memory, or reset the current board.
+    /// Apply staged firmware or Winchester media with cleared guest memory.
     fn reset(&mut self) {
         let Some(((_, monitor), (_, character))) =
             self.monitor.as_ref().zip(self.character.as_ref())
@@ -91,17 +109,22 @@ impl<'a> Session<'a> {
             return;
         };
         match &mut self.machine {
-            Some(machine) if self.rom_pending => {
+            Some(machine) if self.rom_pending || self.pending_disk.is_some() => {
                 machine.replace_roms_and_reset(RomImages::from_parts(monitor.clone(), *character));
             }
             Some(machine) => machine.reset(),
             slot @ None => {
-                let mut machine = Kaypro10::new(RomImages::from_parts(monitor.clone(), *character));
-                if let Some(disk) = self.startup_disk.take() {
-                    machine.insert_hard_disk(disk);
-                }
-                *slot = Some(machine);
+                *slot = Some(Kaypro10::new(RomImages::from_parts(
+                    monitor.clone(),
+                    *character,
+                )));
             }
+        }
+        if let Some(disk) = self.pending_disk.take() {
+            self.machine
+                .as_mut()
+                .expect("board initialized")
+                .insert_hard_disk(disk);
         }
         self.rom_pending = false;
         self.activity = DiskActivity::default();
@@ -109,18 +132,34 @@ impl<'a> Session<'a> {
 
     /// Validate the selected ROM before staging it for the next reset.
     fn select_rom(&mut self, choice: FileChoice, path: PathBuf) -> io::Result<()> {
+        let path = std::path::absolute(path)?;
         match choice {
             FileChoice::Monitor => {
                 let rom = MonitorRom::load(&path)?;
+                self.preferences
+                    .update(|saved| saved.boot_rom = Some(path.clone()))?;
                 self.monitor = Some((path, rom));
             }
             FileChoice::Character => {
                 let rom = load_character_rom(&path)?;
+                self.preferences
+                    .update(|saved| saved.character_rom = Some(path.clone()))?;
                 self.character = Some((path, rom));
             }
-            FileChoice::Floppy => unreachable!("ROM selection uses a firmware picker"),
+            _ => unreachable!("ROM selection uses a firmware picker"),
         }
         self.rom_pending = self.machine.is_some();
+        Ok(())
+    }
+
+    /// Validate the image before saving its path and staging it for reset.
+    fn select_winchester(&mut self, path: PathBuf) -> io::Result<()> {
+        let path = std::path::absolute(path)?;
+        let disk = WinchesterDisk::load(&path)?;
+        self.preferences
+            .update(|saved| saved.winchester = Some(path.clone()))?;
+        self.winchester_path = Some(path);
+        self.pending_disk = Some(disk);
         Ok(())
     }
 
@@ -150,11 +189,33 @@ impl<'a> Session<'a> {
     }
 }
 
+/// Recover from unavailable saved media. Explicit CLI paths still report a
+/// failing launch so scripts cannot silently use different media.
+fn load_selected<T>(
+    explicit: Option<&Path>,
+    remembered: Option<&Path>,
+    load: impl FnOnce(&Path) -> io::Result<T>,
+    notices: &mut Vec<String>,
+) -> io::Result<Option<(PathBuf, T)>> {
+    let Some(path) = explicit.or(remembered) else {
+        return Ok(None);
+    };
+    match load(path) {
+        Ok(image) => Ok(Some((path.to_path_buf(), image))),
+        Err(error) if explicit.is_none() => {
+            notices.push(format!("Could not restore saved selection: {error}"));
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum FileChoice {
     Monitor,
     Character,
     Floppy,
+    Winchester,
 }
 
 type FileResult = Result<Vec<PathBuf>, DialogError>;
@@ -168,20 +229,25 @@ pub(super) struct Picker {
 
 impl Picker {
     fn open(window: &Window, choice: FileChoice) -> io::Result<Self> {
-        let filters = [
-            DialogFileFilter {
+        let all_files = DialogFileFilter {
+            name: "All files",
+            pattern: "*",
+        };
+        let image_filter = match choice {
+            FileChoice::Floppy => Some(DialogFileFilter {
                 name: "Floppy images",
                 pattern: "img;imd;td0;dsk;raw",
-            },
-            DialogFileFilter {
-                name: "All files",
-                pattern: "*",
-            },
-        ];
-        let first = usize::from(!matches!(choice, FileChoice::Floppy));
+            }),
+            FileChoice::Winchester => Some(DialogFileFilter {
+                name: "Winchester images",
+                pattern: "hd;hdd;img;dsk;raw",
+            }),
+            _ => None,
+        };
+        let filters: Vec<_> = image_filter.into_iter().chain([all_files]).collect();
         let (sender, result) = mpsc::channel();
         show_open_file_dialog(
-            &filters[first..],
+            &filters,
             None::<&Path>,
             false,
             window,
@@ -218,13 +284,15 @@ impl Picker {
     }
 
     fn apply(&self, session: &mut Session<'_>, window: &Window, path: PathBuf) -> io::Result<()> {
-        if matches!(self.choice, FileChoice::Floppy) {
-            let disk = FloppyDisk::load(&path)?;
-            if can_remove_floppy(session, window)? {
-                session.set_floppy(Some((path, disk)));
+        match self.choice {
+            FileChoice::Floppy => {
+                let disk = FloppyDisk::load(&path)?;
+                if can_remove_floppy(session, window)? {
+                    session.set_floppy(Some((path, disk)));
+                }
             }
-        } else {
-            session.select_rom(self.choice, path)?;
+            FileChoice::Winchester => session.select_winchester(path)?,
+            _ => session.select_rom(self.choice, path)?,
         }
         Ok(())
     }
@@ -235,6 +303,31 @@ fn can_remove_floppy(session: &Session<'_>, window: &Window) -> io::Result<bool>
     if !session.floppy_changed() {
         return Ok(true);
     }
+    confirm_discard(
+        window,
+        "Floppy has unsaved changes",
+        "Removing the floppy discards the writes made during this session.",
+    )
+}
+
+/// Only a reset that replaces a modified Winchester needs confirmation.
+fn can_reset(session: &Session<'_>, window: &Window) -> io::Result<bool> {
+    if session.machine.is_none()
+        || session.pending_disk.is_none()
+        || !session
+            .winchester()
+            .is_some_and(WinchesterDisk::has_changes)
+    {
+        return Ok(true);
+    }
+    confirm_discard(
+        window,
+        "Winchester has unsaved changes",
+        "Resetting with the selected image discards the writes made to the mounted Winchester.",
+    )
+}
+
+fn confirm_discard(window: &Window, title: &str, message: &str) -> io::Result<bool> {
     let buttons = [
         ButtonData {
             flags: MessageBoxButtonFlag::ESCAPEKEY_DEFAULT
@@ -251,8 +344,8 @@ fn can_remove_floppy(session: &Session<'_>, window: &Window) -> io::Result<bool>
     let button = show_message_box(
         MessageBoxFlag::WARNING,
         &buttons,
-        "Floppy has unsaved changes",
-        "Removing the floppy discards the writes made during this session.",
+        title,
+        message,
         window,
         None,
     )
@@ -266,15 +359,17 @@ pub(super) enum Action {
     Character,
     MountFloppy,
     Eject,
+    Winchester,
     Reset,
 }
 
 impl Action {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Monitor,
         Self::Character,
         Self::MountFloppy,
         Self::Eject,
+        Self::Winchester,
         Self::Reset,
     ];
 
@@ -284,6 +379,7 @@ impl Action {
             Self::Character => (138.0, 157.0),
             Self::MountFloppy => (303.0, 157.0),
             Self::Eject => (468.0, 76.0),
+            Self::Winchester => (552.0, 136.0),
             Self::Reset => (width - 98.0, 80.0),
         };
         FRect::new(x, 12.0, w, 30.0)
@@ -321,10 +417,13 @@ impl Action {
             Self::Monitor => Picker::open(window, FileChoice::Monitor).map(Some),
             Self::Character => Picker::open(window, FileChoice::Character).map(Some),
             Self::MountFloppy => Picker::open(window, FileChoice::Floppy).map(Some),
-            Self::Reset => {
-                session.reset();
-                Ok(None)
-            }
+            Self::Winchester => Picker::open(window, FileChoice::Winchester).map(Some),
+            Self::Reset => can_reset(session, window).map(|confirmed| {
+                if confirmed {
+                    session.reset();
+                }
+                None
+            }),
             Self::Eject => can_remove_floppy(session, window).map(|confirmed| {
                 if confirmed {
                     session.set_floppy(None);
@@ -355,6 +454,24 @@ fn report_error(window: &Window, error: io::Error) {
     }
 }
 
+/// Report recoverable problems with saved paths once the GUI is available.
+pub(super) fn report_startup_notices(window: &Window, notices: &[String]) {
+    if notices.is_empty() {
+        return;
+    }
+    let message = notices.join("\n\n");
+    if show_simple_message_box(
+        MessageBoxFlag::WARNING,
+        "Kaypro 10 settings",
+        &message,
+        window,
+    )
+    .is_err()
+    {
+        eprintln!("{message}");
+    }
+}
+
 /// Render controls and filenames above the guest raster.
 pub(super) fn draw_toolbar(
     canvas: &mut Canvas<Window>,
@@ -379,6 +496,7 @@ pub(super) fn draw_toolbar(
             Action::Character => ("Character ROM", Color::RGB(51, 60, 56)),
             Action::MountFloppy => ("Mount Floppy", Color::RGB(51, 60, 56)),
             Action::Eject => ("Eject", Color::RGB(51, 60, 56)),
+            Action::Winchester => ("Winchester", Color::RGB(51, 60, 56)),
             Action::Reset if session.machine.is_some() => ("Reset", Color::RGB(42, 83, 55)),
             Action::Reset => ("Start", Color::RGB(42, 83, 55)),
         };
@@ -406,7 +524,7 @@ pub(super) fn draw_toolbar(
         )?;
     }
 
-    let column = (width - 36.0) / 3.0;
+    let column = (width - 36.0) / 4.0;
     let color = Color::RGB(191, 205, 197);
     let boot = session.monitor.as_ref().map(|(path, _)| path.as_path());
     let character = session.character.as_ref().map(|(path, _)| path.as_path());
@@ -414,15 +532,12 @@ pub(super) fn draw_toolbar(
         ("BOOT", boot),
         ("CHAR", character),
         ("FLOPPY", session.floppy_path.as_deref()),
+        ("HD", session.winchester_path.as_deref()),
     ]
     .into_iter()
     .enumerate()
     {
-        let name = file_label(
-            label,
-            path,
-            ((column / TEXT_CELL) as usize).saturating_sub(1),
-        );
+        let name = file_label(label, path, ((column - 8.0) / TEXT_CELL) as usize);
         text(
             canvas,
             dpi,
@@ -432,10 +547,16 @@ pub(super) fn draw_toolbar(
             &name,
         )?;
     }
-    let note = if session.rom_pending {
-        "Reset to apply the selected ROMs."
-    } else if !Action::Reset.enabled(session) {
+    let note = if !Action::Reset.enabled(session) {
         "Choose a boot ROM and character ROM to start."
+    } else if session.machine.is_some() && session.pending_disk.is_some() {
+        if session.rom_pending {
+            "Reset to apply the selected ROMs and Winchester."
+        } else {
+            "Reset to apply the selected Winchester."
+        }
+    } else if session.rom_pending {
+        "Reset to apply the selected ROMs."
     } else if session.input.floppy.is_some() && session.machine.is_some() {
         "Floppy insertion scheduled."
     } else {
@@ -491,11 +612,91 @@ fn text(
 mod tests {
     use super::*;
     use kayproemu::floppy::IMAGE_BYTES;
+    use kayproemu::rom::UNIVERSAL_ROM_SIZE;
+    use kayproemu::winchester::IMAGE_BYTES as WINCHESTER_BYTES;
+
+    #[test]
+    fn selections_survive_restart_and_replace_the_mounted_disk_on_reset() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let settings = root.join("settings.json");
+        let boot = root.join("monitor ü.u42");
+        let character = root.join("character.u31");
+        let disk = root.join("first disk.hd");
+        let replacement = root.join("second disk.hd");
+        std::fs::write(&boot, [0; UNIVERSAL_ROM_SIZE]).unwrap();
+        std::fs::write(&character, [0x42; ROM_SIZE]).unwrap();
+        std::fs::write(&disk, vec![0x11; WINCHESTER_BYTES]).unwrap();
+        std::fs::write(&replacement, vec![0x22; WINCHESTER_BYTES]).unwrap();
+
+        let mut notices = Vec::new();
+        let options = Options::parse(["--gui".into()].into_iter()).unwrap();
+        {
+            let preferences = Preferences::load(settings.clone(), &mut notices);
+            let mut session = Session::new(&options, preferences, &mut notices).unwrap();
+            assert!(session.machine.is_none());
+            session
+                .select_rom(FileChoice::Monitor, boot.clone())
+                .unwrap();
+            session
+                .select_rom(FileChoice::Character, character.clone())
+                .unwrap();
+            session.select_winchester(disk.clone()).unwrap();
+        }
+
+        let preferences = Preferences::load(settings.clone(), &mut notices);
+        assert_eq!(preferences.selections.boot_rom.as_ref(), Some(&boot));
+        assert_eq!(
+            preferences.selections.character_rom.as_ref(),
+            Some(&character)
+        );
+        assert_eq!(preferences.selections.winchester.as_ref(), Some(&disk));
+        let mut session = Session::new(&options, preferences, &mut notices).unwrap();
+        assert!(notices.is_empty());
+        let machine = session.machine.as_ref().unwrap();
+        assert!(machine.uses_universal_board());
+        assert_eq!(machine.video().character_rom()[0], 0x42);
+        assert_eq!(session.winchester().unwrap().as_bytes()[0], 0x11);
+
+        session.select_winchester(replacement.clone()).unwrap();
+        assert!(session.select_winchester(boot.clone()).is_err());
+        assert_eq!(session.winchester().unwrap().as_bytes()[0], 0x11);
+        session.reset();
+        assert_eq!(session.winchester().unwrap().as_bytes()[0], 0x22);
+        assert!(session.pending_disk.is_none());
+
+        let preferences = Preferences::load(settings.clone(), &mut notices);
+        assert_eq!(
+            preferences.selections.winchester.as_ref(),
+            Some(&replacement)
+        );
+        let overrides = Options::parse(
+            ["--gui".into(), "--hard-disk".into(), disk.into_os_string()].into_iter(),
+        )
+        .unwrap();
+        let other_session = Session::new(&overrides, preferences, &mut notices).unwrap();
+        assert_eq!(other_session.winchester().unwrap().as_bytes()[0], 0x11);
+
+        std::fs::remove_file(&replacement).unwrap();
+        let preferences = Preferences::load(settings, &mut notices);
+        assert_eq!(
+            preferences.selections.winchester.as_ref(),
+            Some(&replacement)
+        );
+        let session = Session::new(&options, preferences, &mut notices).unwrap();
+        assert!(session.machine.is_some());
+        assert!(session.winchester().is_none());
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("second disk.hd"));
+    }
 
     #[test]
     fn manual_floppy_selection_overrides_scheduled_insertion_and_can_be_ejected() {
         let options = Options::parse(["--gui".into()].into_iter()).unwrap();
-        let mut session = Session::new(&options).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut notices = Vec::new();
+        let preferences = Preferences::load(directory.path().join("settings.json"), &mut notices);
+        let mut session = Session::new(&options, preferences, &mut notices).unwrap();
         session.input.floppy = Some(FloppyDisk::from_bytes(vec![0x11; IMAGE_BYTES]).unwrap());
         session.input.floppy_edge = 500;
 
