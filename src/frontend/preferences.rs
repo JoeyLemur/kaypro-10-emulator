@@ -7,13 +7,17 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-/// Only host paths are persisted. Disk payloads remain in the mounted copies.
+use super::modem::ModemMode;
+
+/// Persist host paths and the modem protocol selection.
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Selections {
     pub(super) boot_rom: Option<PathBuf>,
     pub(super) character_rom: Option<PathBuf>,
     pub(super) winchester: Option<PathBuf>,
+    #[serde(skip_serializing_if = "ModemMode::is_off")]
+    pub(super) modem: ModemMode,
 }
 
 pub(super) struct Preferences {

@@ -109,6 +109,10 @@ impl Channel {
         self.input.push_back(data);
     }
 
+    pub(super) fn pending_input(&self) -> usize {
+        self.input.len() + usize::from(self.receive.is_some())
+    }
+
     pub(super) fn take_output(&mut self) -> Option<u8> {
         self.output.pop_front()
     }

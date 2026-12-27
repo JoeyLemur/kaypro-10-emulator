@@ -29,6 +29,13 @@ every byte on the emulated serial keyboard, so the guest receives it
 at the Kaypro keyboard's baud rate. Close the window or press Command-Q
 to quit. [Serial keyboard details](serial-81-180.md)
 
+## Dial a TCP BBS
+
+Use the **Modem** control to enable **Raw TCP** or **Telnet** on the Serial
+Data/Modem port. In a CP/M terminal, use `ATDThost:port` to dial. The GUI
+shows the call state and offers **Hang Up**.
+[Virtual modem setup and commands](virtual-modem.md)
+
 ## Configure the emulator in the window
 
 Launch with `target/release/kayproemu --gui` to choose media in the window.

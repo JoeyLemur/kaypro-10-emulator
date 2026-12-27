@@ -2,6 +2,7 @@
 
 mod capture;
 mod controls;
+mod modem;
 mod preferences;
 
 use std::io;

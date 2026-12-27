@@ -1,0 +1,55 @@
+# Dial TCP BBSes from CP/M
+
+The SDL3 frontend attaches a virtual Hayes modem to the Kaypro 10's
+**Serial Data/Modem** port. Click **Modem Off** in the toolbar and choose
+**Raw TCP** or **Telnet** to match the BBS. The GUI remembers that choice.
+Use the same control to hang up, disable the modem, or change protocols.
+Changing protocols ends the current call.
+
+In a CP/M communications program, select the Kaypro 10 Serial Data port
+and start with 1200 baud, eight data bits, no parity, and one stop bit.
+The modem follows the baud rate and framing programmed by the guest. In
+the terminal, enter each command with Return.
+
+```text
+AT
+ATDTbbs.example:2323
+```
+
+Replace `bbs.example:2323` with the BBS host and port. The default port is
+23. Hostnames, IPv4 addresses, and bracketed IPv6 addresses such as
+`[::1]:2323` work. `CONNECT` marks the switch to data mode. **Raw TCP**
+passes data bytes directly. **Telnet** handles binary, echo, and suppress
+go-ahead negotiation, along with Telnet command and newline framing.
+[Telnet protocol](https://datatracker.ietf.org/doc/html/rfc854) · [Binary transmission](https://www.rfc-editor.org/info/rfc856/)
+
+To return to command mode, pause sending for one second, type `+++` without
+Return, and wait one more second for `OK`. Use `ATO` to resume the session
+or `ATH` to hang up. The toolbar changes from **Modem Online** to
+**Modem Command** while the TCP call stays open. A failed dial or remote
+disconnect reports `NO CARRIER`. Input other than line feed cancels a dial
+that is still pending.
+[Hayes command mode and guard time](https://www.bitsavers.org/pdf/hayes/Hayes_44-012_Technical_Reference_For_Hayes_Modem_Users_1993.pdf#page=64)
+
+| Commands | Effect |
+| --- | --- |
+| `AT`, `ATD`, `ATDT`, `ATDP`, `ATH0`, `ATO0` | Check the modem, dial a TCP address, hang up, or resume data mode. |
+| `ATE0/1`, `ATQ0/1`, `ATV0/1` | Control command echo, result suppression, and numeric or text results. |
+| `ATX0` through `ATX4` | Select basic or baud-qualified text `CONNECT` results. |
+| `AT&C0/1`, `AT&D0/2` | Force carrier or follow the TCP connection. Ignore DTR or hang up when it drops. |
+| `ATS0=0`, `ATS2`, `ATS7`, `ATS12` | Disable auto-answer, set the escape byte, set the dial timeout in seconds, or set the escape guard in 20 ms units. Use `?` to read a register or `=n` to set it. |
+| `ATM0` through `ATM3`, `ATL0` through `ATL3` | Accept speaker setup commands. |
+| `ATZ0`, `AT&F0` | Restore the virtual modem defaults. `ATZ0` also hangs up. |
+
+The virtual modem originates calls. The Serial Printer and parallel printer
+keep their own capture controls.
+
+## Connection check
+
+On macOS, a polling terminal running in CP/M at 1200 baud, 8N1 dialed a
+loopback TCP server using `81-302.u42` with Raw TCP and `81-478.u42` with
+Telnet. Both sessions received the welcome text, exchanged two messages,
+entered command mode with `+++`, resumed with `ATO`, and closed with `ATH`.
+The Telnet server verified the option replies and both servers observed
+TCP EOF after hang-up. The GUI tests used automated mode selection and
+confirmed the saved mode in the emulator's settings.

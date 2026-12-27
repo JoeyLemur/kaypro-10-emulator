@@ -3,6 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Instant;
 
 use sdl3::dialog::{
     DialogCallback, DialogError, DialogFileFilter, show_open_file_dialog, show_save_file_dialog,
@@ -24,6 +25,7 @@ use kayproemu::winchester::WinchesterDisk;
 use super::{
     DiskActivity,
     capture::{CaptureMode, PrinterCapture, PrinterPort},
+    modem::{ModemMode, VirtualModem},
     preferences::Preferences,
     sdl_error,
 };
@@ -41,6 +43,7 @@ pub(super) struct Session<'a> {
     pub(super) activity: DiskActivity,
     input: BootInput<'a>,
     captures: [Option<PrinterCapture>; PrinterPort::ALL.len()],
+    modem: VirtualModem,
     preferences: Preferences,
     pending_disk: Option<WinchesterDisk>,
     winchester_path: Option<PathBuf>,
@@ -82,6 +85,7 @@ impl<'a> Session<'a> {
             activity: DiskActivity::default(),
             input: options.boot_input()?,
             captures: [None, None],
+            modem: VirtualModem::new(saved.modem),
             preferences,
             pending_disk,
             winchester_path,
@@ -94,7 +98,7 @@ impl<'a> Session<'a> {
         Ok(session)
     }
 
-    /// Advance the board, update activity lights and deliver printer output.
+    /// Advance the board and service the host printer and modem endpoints.
     pub(super) fn advance(&mut self, edges: u128) -> io::Result<()> {
         if let Some(machine) = &mut self.machine {
             for _ in 0..edges {
@@ -110,8 +114,30 @@ impl<'a> Session<'a> {
                 &mut self.captures[PrinterPort::Serial as usize],
                 std::iter::from_fn(|| machine.serial_mut().take_transmitted(SerialPort::Printer)),
             );
+            self.modem.pump(machine.serial_mut(), Instant::now());
             return parallel.and(serial);
         }
+        Ok(())
+    }
+
+    /// Save the protocol choice before switching the live modem endpoint.
+    fn select_modem_mode(&mut self, mode: ModemMode) -> io::Result<()> {
+        if self.modem.mode() == mode {
+            return Ok(());
+        }
+        self.preferences.update(|saved| saved.modem = mode)?;
+        if self.modem.mode().is_off()
+            && !mode.is_off()
+            && let Some(machine) = &mut self.machine
+        {
+            // Bytes sent before attaching the virtual modem cannot start a call.
+            while machine
+                .serial_mut()
+                .take_transmitted(SerialPort::Modem)
+                .is_some()
+            {}
+        }
+        self.modem.set_mode(mode);
         Ok(())
     }
 
@@ -680,6 +706,53 @@ fn confirm_capture_overwrite(window: &Window, path: &Path) -> io::Result<bool> {
     )? == Some(OVERWRITE.button_id))
 }
 
+/// Configure the Serial Data endpoint, or cancel the current call.
+fn configure_modem(session: &mut Session<'_>, window: &Window) -> io::Result<()> {
+    const RAW: ButtonData<'static> = ButtonData {
+        flags: MessageBoxButtonFlag::NOTHING,
+        button_id: 1,
+        text: "Raw TCP",
+    };
+    const TELNET: ButtonData<'static> = ButtonData {
+        button_id: 2,
+        text: "Telnet",
+        ..RAW
+    };
+    const HANG_UP: ButtonData<'static> = ButtonData {
+        button_id: 3,
+        text: "Hang Up",
+        ..RAW
+    };
+    const DISABLE: ButtonData<'static> = ButtonData {
+        button_id: 4,
+        text: "Disable",
+        ..RAW
+    };
+    let mut buttons = vec![CANCEL, RAW, TELNET, DISABLE];
+    let mode = session.modem.mode().label();
+    let state = if session.modem.has_call() {
+        buttons.push(HANG_UP);
+        format!(
+            "{mode} / {}. Changing the mode ends the call.",
+            session.modem.status()
+        )
+    } else {
+        format!("Current mode is {mode}.")
+    };
+    let message = format!("{state}\nDial with ATDThost:port from CP/M. The default port is 23.");
+    let choice = prompt(window, "Serial Data modem", &message, &buttons)?;
+    match choice {
+        Some(id) if id == RAW.button_id => session.select_modem_mode(ModemMode::Raw),
+        Some(id) if id == TELNET.button_id => session.select_modem_mode(ModemMode::Telnet),
+        Some(id) if id == DISABLE.button_id => session.select_modem_mode(ModemMode::Off),
+        Some(id) if id == HANG_UP.button_id => {
+            session.modem.hang_up();
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(super) enum QuitAction {
     Stay,
     Save(Picker),
@@ -743,11 +816,12 @@ pub(super) enum Action {
     SaveWinchester,
     NewWinchester,
     Capture(PrinterPort),
+    Modem,
     Reset,
 }
 
 impl Action {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Monitor,
         Self::Character,
         Self::MountFloppy,
@@ -760,6 +834,7 @@ impl Action {
         Self::Capture(PrinterPort::Serial),
         Self::NewFloppy,
         Self::NewWinchester,
+        Self::Modem,
     ];
 
     fn button(self, width: f32) -> FRect {
@@ -775,6 +850,7 @@ impl Action {
             Self::NewWinchester => (646.0, 50.0, 132.0),
             Self::Capture(PrinterPort::Parallel) => (18.0, 50.0, 224.0),
             Self::Capture(PrinterPort::Serial) => (414.0, 50.0, 224.0),
+            Self::Modem => (786.0, 50.0, 188.0),
             Self::Reset => (width - 98.0, 12.0, 80.0),
         };
         FRect::new(x, y, w, 30.0)
@@ -833,6 +909,7 @@ impl Action {
                 session.stop_capture(port).map(|()| None)
             }
             Self::Capture(port) => capture_picker(window, port),
+            Self::Modem => configure_modem(session, window).map(|()| None),
             Self::Reset => can_reset(session, window).map(|confirmed| {
                 if confirmed {
                     session.reset();
@@ -923,6 +1000,14 @@ pub(super) fn draw_toolbar(
                 ("Stop Serial", Color::RGB(102, 67, 43))
             }
             Action::Capture(PrinterPort::Serial) => ("Capture Serial", Color::RGB(51, 60, 56)),
+            Action::Modem => {
+                let fill = if session.modem.has_call() {
+                    Color::RGB(42, 83, 55)
+                } else {
+                    Color::RGB(51, 60, 56)
+                };
+                (session.modem.button_label(), fill)
+            }
             Action::Reset if session.machine.is_some() => ("Reset", Color::RGB(42, 83, 55)),
             Action::Reset => ("Start", Color::RGB(42, 83, 55)),
         };

@@ -132,6 +132,12 @@ impl SerialPorts {
         self.next_edge = Some(0);
     }
 
+    /// Count host input bytes that have yet to finish shifting into the SIO.
+    #[must_use]
+    pub fn pending_receive(&self, port: SerialPort) -> usize {
+        self.channels[port.index()].pending_input()
+    }
+
     /// Take the next byte that has completed transmission on this port.
     pub fn take_transmitted(&mut self, port: SerialPort) -> Option<u8> {
         self.channels[port.index()].take_output()
