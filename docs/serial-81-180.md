@@ -51,7 +51,12 @@ internal key scanning and sound are outside the byte-level model.
 
 Frontend code can queue input with
 `machine.serial_mut().queue_receive(SerialPort::Keyboard, byte)` and collect
-completed output with `take_transmitted`. The CLI accepts repeatable
+completed output with `take_transmitted`. The GUI asserts CTS on the Serial
+Printer channel and drains its completed transmit frames to the capture file
+when capture is active. The Serial Data/Modem channel remains available for
+its own host endpoint. [Printer capture controls](sdl3-frontend.md#capture-printer-output)
+
+The CLI accepts repeatable
 `--keyboard-byte HEX` options. Queued input waits for the receiver to be
 enabled, then arrives at the programmed frame boundaries. By default the
 bytes are queued at reset. `--keyboard-at COUNT` sets the T-state when

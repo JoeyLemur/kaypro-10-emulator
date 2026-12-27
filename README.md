@@ -19,7 +19,7 @@ toolbar also mounts and ejects floppies and resets the machine.
 Resize the high-DPI window to scale the 6545 display. The bottom status
 bar shows reads and writes for the floppy and Winchester. The
 [SDL3 frontend guide](docs/sdl3-frontend.md) covers both monitor ROMs,
-keyboard controls, scratch disks, and parallel printer capture.
+keyboard controls, scratch disks, and parallel and serial printer capture.
 
 ## Create blank disk images
 

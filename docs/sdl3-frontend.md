@@ -88,27 +88,35 @@ Winchester export on quit. If the export fails, the window stays open and you
 can save to a different path through the GUI. The command-line export leaves
 the remembered image path as selected in the window.
 
-## Capture the parallel printer
+## Capture printer output
 
-Click **Capture Parallel** and choose **New File**, **Append**, or
+Click **Capture Parallel** for the parallel port or **Capture Serial** for
+the Serial Printer connector. Both offer **New File**, **Append**, and
 **Overwrite**. **Append** adds bytes to an existing file. **Overwrite** asks
-for confirmation before replacing the selected file's contents. While
-capture is active, its filename appears in the status bar. **Stop Capture**
-closes the file, as does a normal quit. Capture remains active across an
-emulator reset. The printer stays ready while capture is off and the GUI
-discards bytes sent during that time.
+for confirmation before replacing the selected file's contents. Use separate
+files to capture both printers at the same time. The status bar shows each
+active destination. **Stop Parallel** or **Stop Serial** closes its own file.
+Captures stay active across an emulator reset and close on normal quit.
 
-The file contains the guest's raw printer bytes, including line endings and
-printer control codes. In CP/M, route list output to the parallel printer
-with `STAT LST:=LPT:`. To print an existing text file, use a command such as
-`PIP LST:=A:REPORT.TXT`. [Parallel printer signals](board-81-180.md#parallel-printer)
+Both printer endpoints stay ready when capture is off. The files contain
+the guest's printer bytes, including line endings and printer control codes.
+Serial capture records each completed frame at the baud rate and framing
+configured by the guest. In CP/M, use `STAT LST:=TTY:` for the Serial Printer
+or `STAT LST:=LPT:` for the parallel printer. Print a text file with a command
+such as `PIP LST:=A:REPORT.TXT`.
+[Serial port assignments](serial-81-180.md#board-decode-and-clocks) · [Parallel printer signals](board-81-180.md#parallel-printer)
 
-On macOS, CP/M 2.2H and 2.2u1 produced the expected raw bytes. A test print
-sent after **Stop Capture** left the file intact. **Append** retained the
-original bytes and added the next print once. Canceling **Overwrite**
-preserved the file, and confirming it replaced the previous print jobs.
-These tests used automated dialog responses. Separate smoke tests opened
-the native new-file and existing-file pickers.
+On macOS, CP/M 2.2H and 2.2u1 produced the expected raw bytes in the parallel
+capture. Tests verified stopping capture, appending a second print, and
+canceling or confirming an overwrite. These tests used automated dialog
+responses. Separate smoke tests opened the native new-file and existing-file
+pickers.
+
+The serial checks also ran on macOS with CP/M 2.2H and 2.2u1. With both
+captures active, jobs sent to `TTY:` and `LPT:` went to separate files.
+Stopping, appending, and overwriting the serial capture left the parallel
+file intact. The checks used automated dialog responses and opened both
+native serial capture pickers separately.
 
 ## Boot either monitor
 

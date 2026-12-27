@@ -18,11 +18,12 @@ use sdl3::video::Window;
 use kayproemu::floppy::FloppyDisk;
 use kayproemu::machine::Kaypro10;
 use kayproemu::rom::{MonitorRom, ROM_SIZE, RomImages, load_character_rom};
+use kayproemu::serial::SerialPort;
 use kayproemu::winchester::WinchesterDisk;
 
 use super::{
     DiskActivity,
-    capture::{CaptureMode, ParallelCapture},
+    capture::{CaptureMode, PrinterCapture, PrinterPort},
     preferences::Preferences,
     sdl_error,
 };
@@ -39,7 +40,7 @@ pub(super) struct Session<'a> {
     pub(super) machine: Option<Kaypro10>,
     pub(super) activity: DiskActivity,
     input: BootInput<'a>,
-    capture: Option<ParallelCapture>,
+    captures: [Option<PrinterCapture>; PrinterPort::ALL.len()],
     preferences: Preferences,
     pending_disk: Option<WinchesterDisk>,
     winchester_path: Option<PathBuf>,
@@ -80,7 +81,7 @@ impl<'a> Session<'a> {
             machine: None,
             activity: DiskActivity::default(),
             input: options.boot_input()?,
-            capture: None,
+            captures: [None, None],
             preferences,
             pending_disk,
             winchester_path,
@@ -101,21 +102,49 @@ impl<'a> Session<'a> {
                     self.activity.observe(transfer);
                 }
             }
-            // Drain even when capture is off so the next capture starts fresh.
-            let bytes = machine.drain_parallel_output();
-            if let Some(capture) = &mut self.capture
-                && let Err(error) = capture.record(bytes)
-            {
-                self.capture = None;
-                return Err(error);
-            }
+            let parallel = PrinterCapture::feed(
+                &mut self.captures[PrinterPort::Parallel as usize],
+                machine.drain_parallel_output(),
+            );
+            let serial = PrinterCapture::feed(
+                &mut self.captures[PrinterPort::Serial as usize],
+                std::iter::from_fn(|| machine.serial_mut().take_transmitted(SerialPort::Printer)),
+            );
+            return parallel.and(serial);
         }
         Ok(())
     }
 
-    /// Close the active capture file, if any.
-    pub(super) fn stop_capture(&mut self) -> io::Result<()> {
-        self.capture.take().map_or(Ok(()), ParallelCapture::finish)
+    fn capture(&self, port: PrinterPort) -> Option<&PrinterCapture> {
+        self.captures[port as usize].as_ref()
+    }
+
+    /// Close the capture file for the selected printer.
+    fn stop_capture(&mut self, port: PrinterPort) -> io::Result<()> {
+        self.captures[port as usize]
+            .take()
+            .map_or(Ok(()), PrinterCapture::finish)
+    }
+
+    /// Finish both captures on normal quit, even if one cannot flush.
+    pub(super) fn stop_captures(&mut self) -> io::Result<()> {
+        self.stop_capture(PrinterPort::Parallel)
+            .and(self.stop_capture(PrinterPort::Serial))
+    }
+
+    /// Protect an active capture from writes through another handle to its file.
+    fn check_capture_destination(&self, path: &Path, mode: CaptureMode) -> io::Result<()> {
+        if !matches!(mode, CaptureMode::New) {
+            for capture in self.captures.iter().flatten() {
+                if capture.uses_file(path)? {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!("{} is already open for printer capture", path.display()),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Export the mounted Winchester, or the selected image before the first boot.
@@ -175,6 +204,9 @@ impl<'a> Session<'a> {
                 let mut machine = Kaypro10::new(RomImages::from_parts(monitor.clone(), *character));
                 // The virtual printer stays ready whether output is captured or dropped.
                 machine.set_parallel_printer_ready(true);
+                machine
+                    .serial_mut()
+                    .set_modem_inputs(SerialPort::Printer, true, true);
                 *slot = Some(machine);
             }
         }
@@ -317,7 +349,7 @@ enum FileChoice {
     Winchester {
         create: bool,
     },
-    Capture(CaptureMode),
+    Capture(PrinterPort, CaptureMode),
     SaveWinchester {
         quit: bool,
     },
@@ -374,7 +406,10 @@ impl Picker {
         let save_name = match &choice {
             FileChoice::Floppy { create: true } => Some("blank-floppy.img"),
             FileChoice::Winchester { create: true } => Some("blank-winchester.hd"),
-            FileChoice::Capture(CaptureMode::New) => Some("parallel.prn"),
+            FileChoice::Capture(PrinterPort::Parallel, CaptureMode::New) => Some("parallel.prn"),
+            FileChoice::Capture(PrinterPort::Serial, CaptureMode::New) => {
+                Some("serial-printer.prn")
+            }
             FileChoice::SaveWinchester { .. } => Some("kaypro-copy.hd"),
             FileChoice::SaveFloppy { default_name, .. } => Some(*default_name),
             _ => None,
@@ -454,12 +489,13 @@ impl Picker {
                 }
                 session.select_winchester(path)?;
             }
-            FileChoice::Capture(mode) => {
+            FileChoice::Capture(port, mode) => {
                 let path = std::path::absolute(path)?;
+                session.check_capture_destination(&path, mode)?;
                 if !matches!(mode, CaptureMode::Overwrite)
                     || confirm_capture_overwrite(window, &path)?
                 {
-                    session.capture = Some(ParallelCapture::open(path, mode)?);
+                    session.captures[port as usize] = Some(PrinterCapture::open(port, path, mode)?);
                 }
             }
             FileChoice::SaveWinchester { quit } => {
@@ -597,7 +633,7 @@ fn prompt(
 }
 
 /// Choose a file operation before opening the native path picker.
-fn capture_picker(window: &Window) -> io::Result<Option<Picker>> {
+fn capture_picker(window: &Window, port: PrinterPort) -> io::Result<Option<Picker>> {
     const NEW: ButtonData<'static> = ButtonData {
         flags: MessageBoxButtonFlag::NOTHING,
         button_id: 1,
@@ -615,7 +651,7 @@ fn capture_picker(window: &Window) -> io::Result<Option<Picker>> {
     };
     let mode = match prompt(
         window,
-        "Parallel capture",
+        &format!("{} capture", port.label()),
         "Choose how to open the capture file.",
         &[CANCEL, NEW, APPEND, OVERWRITE],
     )? {
@@ -624,7 +660,7 @@ fn capture_picker(window: &Window) -> io::Result<Option<Picker>> {
         Some(id) if id == OVERWRITE.button_id => CaptureMode::Overwrite,
         _ => return Ok(None),
     };
-    Picker::open(window, FileChoice::Capture(mode)).map(Some)
+    Picker::open(window, FileChoice::Capture(port, mode)).map(Some)
 }
 
 /// Confirm truncating the selected file independently of the native picker.
@@ -706,12 +742,12 @@ pub(super) enum Action {
     Winchester,
     SaveWinchester,
     NewWinchester,
-    CaptureParallel,
+    Capture(PrinterPort),
     Reset,
 }
 
 impl Action {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Monitor,
         Self::Character,
         Self::MountFloppy,
@@ -720,7 +756,8 @@ impl Action {
         Self::Winchester,
         Self::SaveWinchester,
         Self::Reset,
-        Self::CaptureParallel,
+        Self::Capture(PrinterPort::Parallel),
+        Self::Capture(PrinterPort::Serial),
         Self::NewFloppy,
         Self::NewWinchester,
     ];
@@ -736,7 +773,8 @@ impl Action {
             Self::Winchester => (646.0, 12.0, 132.0),
             Self::SaveWinchester => (786.0, 12.0, 96.0),
             Self::NewWinchester => (646.0, 50.0, 132.0),
-            Self::CaptureParallel => (18.0, 50.0, 224.0),
+            Self::Capture(PrinterPort::Parallel) => (18.0, 50.0, 224.0),
+            Self::Capture(PrinterPort::Serial) => (414.0, 50.0, 224.0),
             Self::Reset => (width - 98.0, 12.0, 80.0),
         };
         FRect::new(x, y, w, 30.0)
@@ -791,10 +829,10 @@ impl Action {
             Self::NewWinchester => {
                 Picker::open(window, FileChoice::Winchester { create: true }).map(Some)
             }
-            Self::CaptureParallel if session.capture.is_some() => {
-                session.stop_capture().map(|()| None)
+            Self::Capture(port) if session.capture(port).is_some() => {
+                session.stop_capture(port).map(|()| None)
             }
-            Self::CaptureParallel => capture_picker(window),
+            Self::Capture(port) => capture_picker(window, port),
             Self::Reset => can_reset(session, window).map(|confirmed| {
                 if confirmed {
                     session.reset();
@@ -873,10 +911,18 @@ pub(super) fn draw_toolbar(
             Action::Winchester => ("Winchester", Color::RGB(51, 60, 56)),
             Action::SaveWinchester => ("Save HD", Color::RGB(51, 60, 56)),
             Action::NewWinchester => ("New HD", Color::RGB(51, 60, 56)),
-            Action::CaptureParallel if session.capture.is_some() => {
-                ("Stop Capture", Color::RGB(102, 67, 43))
+            Action::Capture(PrinterPort::Parallel)
+                if session.capture(PrinterPort::Parallel).is_some() =>
+            {
+                ("Stop Parallel", Color::RGB(102, 67, 43))
             }
-            Action::CaptureParallel => ("Capture Parallel", Color::RGB(51, 60, 56)),
+            Action::Capture(PrinterPort::Parallel) => ("Capture Parallel", Color::RGB(51, 60, 56)),
+            Action::Capture(PrinterPort::Serial)
+                if session.capture(PrinterPort::Serial).is_some() =>
+            {
+                ("Stop Serial", Color::RGB(102, 67, 43))
+            }
+            Action::Capture(PrinterPort::Serial) => ("Capture Serial", Color::RGB(51, 60, 56)),
             Action::Reset if session.machine.is_some() => ("Reset", Color::RGB(42, 83, 55)),
             Action::Reset => ("Start", Color::RGB(42, 83, 55)),
         };
@@ -954,7 +1000,7 @@ pub(super) fn draw_toolbar(
     Ok(())
 }
 
-/// Show the destination beside the drive activity indicators during capture.
+/// Show the active capture destinations beside the drive activity indicators.
 pub(super) fn draw_capture_status(
     canvas: &mut Canvas<Window>,
     session: &Session<'_>,
@@ -962,11 +1008,26 @@ pub(super) fn draw_capture_status(
     width: f32,
     y: f32,
 ) -> io::Result<()> {
-    if let Some(capture) = &session.capture {
-        let x = 442.0;
-        let capacity = ((width - x - 18.0) / TEXT_CELL) as usize;
-        let label = file_label("CAPTURING", Some(capture.path()), capacity);
-        text(canvas, dpi, x, y, Color::RGB(250, 183, 109), &label)?;
+    let active = PrinterPort::ALL
+        .into_iter()
+        .filter_map(|port| session.capture(port).map(|capture| (port, capture)));
+    let x = 442.0;
+    let column = (width - x - 18.0) / active.clone().count().max(1) as f32;
+    let capacity = ((column - 8.0) / TEXT_CELL) as usize;
+    for (index, (port, capture)) in active.enumerate() {
+        let label = match port {
+            PrinterPort::Parallel => "PARALLEL",
+            PrinterPort::Serial => "SERIAL",
+        };
+        let label = file_label(label, Some(capture.path()), capacity);
+        text(
+            canvas,
+            dpi,
+            x + index as f32 * column,
+            y,
+            Color::RGB(250, 183, 109),
+            &label,
+        )?;
     }
     Ok(())
 }
@@ -1017,6 +1078,73 @@ mod tests {
     use kayproemu::floppy::IMAGE_BYTES;
     use kayproemu::rom::UNIVERSAL_ROM_SIZE;
     use kayproemu::winchester::IMAGE_BYTES as WINCHESTER_BYTES;
+
+    #[test]
+    fn captures_both_printers_and_leaves_modem_bytes_queued() {
+        let directory = tempfile::tempdir().unwrap();
+        let boot = directory.path().join("boot.u42");
+        let character = directory.path().join("character.u31");
+        let parallel = directory.path().join("parallel.prn");
+        let serial = directory.path().join("serial.prn");
+        let program = [
+            0x3e, 0x0e, 0xd3, 0x00, 0xd3, 0x08, // Set both baud latches to 9600 baud.
+            0x3e, 0x04, 0xd3, 0x06, 0xd3, 0x0e, // Select WR4 on both channels.
+            0x3e, 0x44, 0xd3, 0x06, 0xd3, 0x0e, // Asynchronous 8N1 clock settings.
+            0x3e, 0x05, 0xd3, 0x06, 0xd3, 0x0e, // Select WR5 on both channels.
+            0x3e, 0x68, 0xd3, 0x06, 0xd3, 0x0e, // Enable eight-bit transmission.
+            0x3e, b'M', 0xd3, 0x04, // Transmit a modem byte.
+            0x3e, b'S', 0xd3, 0x0c, // Transmit a serial printer byte.
+            0x3e, b'P', 0xd3, 0x18, // Load the parallel printer data latch.
+            0x3e, 0x87, 0xd3, 0x14, // Strobe the parallel printer.
+            0x76,
+        ];
+        let mut rom = [0; ROM_SIZE];
+        rom[..program.len()].copy_from_slice(&program);
+        std::fs::write(&boot, rom).unwrap();
+        std::fs::write(&character, [0; ROM_SIZE]).unwrap();
+        let options = Options::parse(
+            [
+                "--gui".into(),
+                "--boot-rom".into(),
+                boot.into_os_string(),
+                "--character-rom".into(),
+                character.into_os_string(),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        let mut notices = Vec::new();
+        let preferences = Preferences::load(directory.path().join("settings.json"), &mut notices);
+        let mut session = Session::new(&options, preferences, &mut notices).unwrap();
+        session.captures[PrinterPort::Parallel as usize] = Some(
+            PrinterCapture::open(PrinterPort::Parallel, parallel.clone(), CaptureMode::New)
+                .unwrap(),
+        );
+        assert_eq!(
+            session
+                .check_capture_destination(&parallel, CaptureMode::Overwrite)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists,
+        );
+        session.captures[PrinterPort::Serial as usize] = Some(
+            PrinterCapture::open(PrinterPort::Serial, serial.clone(), CaptureMode::New).unwrap(),
+        );
+
+        session.advance(500).unwrap();
+        assert_eq!(std::fs::read(&parallel).unwrap(), b"P");
+        assert!(std::fs::read(&serial).unwrap().is_empty()); // The SIO frame is still shifting out.
+        session.advance(9_000).unwrap();
+        assert_eq!(std::fs::read(&serial).unwrap(), b"S");
+        session.stop_capture(PrinterPort::Serial).unwrap();
+        assert!(session.capture(PrinterPort::Parallel).is_some());
+        let machine = session.machine.as_mut().unwrap();
+        assert_eq!(machine.serial().status(SerialPort::Modem) & 0x20, 0);
+        assert_eq!(
+            machine.serial_mut().take_transmitted(SerialPort::Modem),
+            Some(b'M')
+        );
+    }
 
     #[test]
     fn save_as_preserves_an_existing_image_and_adopts_the_saved_copy() {

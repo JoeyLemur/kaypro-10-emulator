@@ -123,7 +123,7 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
             let exported = auto_export
                 .take()
                 .map_or(Ok(()), |path| session.export_winchester(path))
-                .and_then(|()| session.stop_capture());
+                .and_then(|()| session.stop_captures());
             match exported {
                 Ok(()) => break 'frames,
                 Err(error) => controls::report_error(canvas.window(), error),
