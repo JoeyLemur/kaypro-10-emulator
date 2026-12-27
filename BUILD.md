@@ -11,31 +11,70 @@ Build the machine library and headless executable.
 cargo build --release --locked
 ```
 
-The executable is `target/release/kayproemu`. [Command-line usage](USAGE.md)
+The executable is `target/release/kayproemu` on macOS and Linux and
+`target/release/kayproemu.exe` on Windows. [Command-line usage](USAGE.md)
 
-## macOS app bundle
+## macOS GUI builds
 
-Use Rust, Python 3, Homebrew, and the macOS command-line developer tools.
+Both macOS GUI builds use the Apple command-line developer tools, SDL3, and
+pkg-config. Install the library and pkg-config implementation with Homebrew.
 
 ```sh
 brew install sdl3 pkgconf
-python3 scripts/package-macos.py
 ```
 
-The packager builds for the native Rust architecture, bundles SDL3 and the
-license notices, and uses ad hoc signing for local use. It writes
-`target/macos/Kaypro 10.app` by default. Pass a new `.app` path to build
-another copy. [Launch the macOS app](USAGE.md#run-the-sdl3-frontend-on-macos)
+Choose the standalone executable for a Terminal launch or the app bundle
+for Finder and the Dock.
 
-## Standalone macOS GUI
+### Standalone macOS GUI
 
-With SDL3 and pkgconf installed, build a GUI-enabled release executable.
+Build the release executable with the `gui` feature.
 
 ```sh
 cargo build --release --locked --features gui
 ```
 
+The executable is `target/release/kayproemu`. [Launch the standalone GUI](USAGE.md#run-the-sdl3-frontend-on-macos)
+
+### macOS app bundle
+
+Run the Python 3 packager. It builds its own GUI executable for the Rust
+toolchain's host architecture.
+
+```sh
+python3 scripts/package-macos.py
+```
+
+The default output is `target/macos/Kaypro 10.app`. The packager bundles
+SDL3, the icon, and the license notices and uses ad hoc signing for local
+use. Each run needs a new output path. To keep an existing bundle, pass
+another path to the script.
+
+```sh
+python3 scripts/package-macos.py "target/macos/Kaypro 10 Test.app"
+```
+
+[Launch the macOS app](USAGE.md#run-the-sdl3-frontend-on-macos)
+
+## Cross-compile the headless library
+
+These headless library builds were verified from Apple Silicon macOS. Use the
+same rustup-managed toolchain to install the target standard libraries and
+run Cargo. A native GUI build needs the target platform's linker, SDK, and
+SDL3.
+[Rust target support](https://doc.rust-lang.org/rustc/platform-support.html) · [Rust SDL3 bindings](https://docs.rs/sdl3/)
+
+```sh
+rustup target add --toolchain stable \
+  x86_64-apple-darwin x86_64-pc-windows-msvc x86_64-unknown-linux-gnu
+rustup run stable cargo build --locked --lib --target x86_64-apple-darwin
+rustup run stable cargo build --locked --lib --target x86_64-pc-windows-msvc
+rustup run stable cargo build --locked --lib --target x86_64-unknown-linux-gnu
+```
+
 ## Build checks and tests
+
+Run the headless checks and generate the Rust API documentation.
 
 ```sh
 cargo test --locked
@@ -44,25 +83,14 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo doc --locked --no-deps
 ```
 
-With SDL3 installed, run the full suite with
-`cargo test --locked --features gui -- --include-ignored`. The modem
-tests require permission to bind local loopback TCP sockets.
-
-## Cross-compile the headless library
-
-The headless library cross-builds below were verified from Apple Silicon
-macOS. A rustup-managed toolchain supplies the target standard libraries.
-A native GUI build needs the target platform's linker, SDK, and SDL3.
-[Rust target support](https://doc.rust-lang.org/rustc/platform-support.html) · [Rust SDL3 bindings](https://docs.rs/sdl3/)
+With SDL3 installed, run the full test suite. The modem tests require
+permission to bind local loopback TCP sockets.
 
 ```sh
-rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc x86_64-unknown-linux-gnu
-cargo build --locked --lib --target x86_64-apple-darwin
-cargo build --locked --lib --target x86_64-pc-windows-msvc
-cargo build --locked --lib --target x86_64-unknown-linux-gnu
+cargo test --locked --features gui -- --include-ignored
 ```
 
-## CPU validation
+### CPU validation
 
 The Apple Silicon test run checks opcode fetch and refresh, I/O wait states
 and late read data, maskable and non-maskable interrupt entry, and the
