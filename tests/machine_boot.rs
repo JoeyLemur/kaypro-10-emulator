@@ -82,6 +82,36 @@ fn universal_monitor_decodes_a12_and_keeps_optional_ports_separate() {
 }
 
 #[test]
+fn expansion_clock_follows_the_board_and_keeps_explicit_overrides() {
+    use kayproemu::serial::SerialPort;
+
+    let original = || RomImages::new([0; ROM_SIZE], [0; ROM_SIZE]);
+    let universal = || RomImages::universal([0; UNIVERSAL_ROM_SIZE], [0; ROM_SIZE]);
+    let port = SerialPort::Expansion;
+    let mut machine = Kaypro10::new(universal());
+    assert!(machine.serial().baud(port).is_some());
+    assert_eq!(
+        machine.serial().baud(port),
+        machine.serial().baud(SerialPort::Keyboard)
+    );
+
+    machine.replace_roms_and_reset(original());
+    assert_eq!(machine.serial().baud(port), None);
+    machine.replace_roms_and_reset(universal());
+    assert_eq!(
+        machine.serial().baud(port),
+        machine.serial().baud(SerialPort::Keyboard)
+    );
+
+    machine.serial_mut().set_expansion_clock(19_200);
+    machine.replace_roms_and_reset(original());
+    assert_eq!(machine.serial().baud(port), Some(19_200.0));
+    machine.serial_mut().set_expansion_clock(0);
+    machine.replace_roms_and_reset(universal());
+    assert_eq!(machine.serial().baud(port), None);
+}
+
+#[test]
 fn parallel_printer_samples_only_the_falling_strobe_on_both_boards() {
     let program = [
         0x3e, 0x87, 0xd3, 0x14, // Strobe with no data latch value yet.

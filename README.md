@@ -65,6 +65,7 @@ The two Z80 SIOs provide asynchronous serial I/O and the J5 keyboard
 interface. Use `--keyboard-byte HEX` to queue a keyboard byte in a headless
 run. Repeat the option for additional bytes. Use `--keyboard-at COUNT`
 to schedule subsequent bytes at a particular T-state after reset.
+Use `--expansion-clock HZ` to override the SIO2 channel B clock.
 [Serial notes](docs/serial-81-180.md) · [Serial initialization trace](docs/traces/81-302-serial.csv)
 
 The Kaypro 10 CP/M 2.2H System Load disk boots from `disks/k10hload.td0`.

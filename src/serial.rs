@@ -25,7 +25,7 @@ pub enum SerialPort {
     Keyboard,
     /// U27 channel A, the J4 serial printer connector.
     Printer,
-    /// U27 channel B, expansion pads E5–E13 with external clock input E8.
+    /// SIO2 channel B, the expansion pads on 81-180 and onboard modem SIO on Universal.
     Expansion,
 }
 
@@ -70,7 +70,8 @@ enum Priority {
 pub struct SerialPorts {
     channels: [Channel; 4],
     baud_select: [Option<u8>; 2],
-    expansion_clock: Option<Clock>,
+    universal_board: bool,
+    expansion_clock_hz: Option<u32>,
     next_edge: Option<u64>,
     pending: Option<Request>,
 }
@@ -85,10 +86,16 @@ impl SerialPorts {
                 Channel::new(false, false),
             ],
             baud_select: [None; 2],
-            expansion_clock: None,
+            universal_board: false,
+            expansion_clock_hz: None,
             next_edge: None,
             pending: None,
         }
+    }
+
+    /// Select the board wiring before starting or resetting the machine.
+    pub(crate) fn set_universal_board(&mut self, universal: bool) {
+        self.universal_board = universal;
     }
 
     /// Reset the SIOs. U16 has no reset input, so the clock selections persist.
@@ -188,12 +195,11 @@ impl SerialPorts {
         }
     }
 
-    /// Drive the expansion channel's external clock in hertz. Zero removes it.
+    /// Override the expansion channel's clock in hertz. Zero disconnects it.
+    ///
+    /// The setting survives reset and applies to frames started after the change.
     pub fn set_expansion_clock(&mut self, hz: u32) {
-        self.expansion_clock = (hz != 0).then_some(Clock {
-            edges: u64::from(crate::cpu::CPU_EDGES_PER_SECOND),
-            cycles: u64::from(hz),
-        });
+        self.expansion_clock_hz = Some(hz);
         self.next_edge = Some(0);
     }
 
@@ -217,7 +223,17 @@ impl SerialPorts {
     fn clock(&self, port: SerialPort) -> Option<Clock> {
         let baud_select = match port {
             SerialPort::Keyboard => return Some(KEYBOARD_CLOCK),
-            SerialPort::Expansion => return self.expansion_clock,
+            SerialPort::Expansion => {
+                return match self.expansion_clock_hz {
+                    Some(0) => None,
+                    Some(hz) => Some(Clock {
+                        edges: u64::from(crate::cpu::CPU_EDGES_PER_SECOND),
+                        cycles: u64::from(hz),
+                    }),
+                    // U17 B shares U11 B's keyboard clock on the Universal board.
+                    None => self.universal_board.then_some(KEYBOARD_CLOCK),
+                };
+            }
             SerialPort::Modem => self.baud_select[0],
             SerialPort::Printer => self.baud_select[1],
         };

@@ -37,6 +37,34 @@ The keyboard uses eight data bits, no parity, and one stop bit. One
 character takes 266,240 CPU edges in the frame timing model.
 [Kaypro 10 Theory of Operation, keyboard clock](https://retrocmp.de/kaypro/1984_Kaypro_10_Theory-of-Operation_OCR.pdf#page=3)
 
+## Expansion channel clock
+
+SIO2 channel B uses the same data and control ports on both boards. On the
+81-180, pad E8 is the combined receive and transmit clock input on U27
+pin 27. It has no onboard clock source. The Universal board routes U29's
+nominal 4,800 Hz keyboard clock to both U11 B and U17 B. The emulator
+uses its existing keyboard clock rate for that shared source. The exact
+Universal rate awaits measurement.
+[81-180 serial schematic, sheet 2E](https://retrocmp.de/kaypro/1982_Kaypro_10_83_Schematics_NLS.pdf) · [Universal serial schematic, sheet 2E](https://bitsavers.trailing-edge.com/pdf/kaypro/1484-F_Kaypro_Technical_Manual_Sep85.pdf#page=70) · [Universal clock description](https://retrocmp.de/kaypro/1984_Kaypro_II-4_84_Theory-of-Operation.pdf#page=8)
+
+Pass `--expansion-clock HZ` at launch to override the SIO2 B input for
+that session, including when using `--gui`. The value is the input
+frequency. WR4 still selects its clock divisor. For example,
+`--expansion-clock 19200` gives 1,200 baud with the guest's ×16 setting.
+Use `--expansion-clock 0` to disconnect the clock. An override survives
+an emulator reset. The headless trace reports the channel's programmed
+rate and frame counts when its clock is connected.
+
+Embedded frontends can call `SerialPorts::set_expansion_clock` and use
+`SerialPort::Expansion` with the existing byte endpoints. A clock change
+applies to frames started after the change. This models the SIO clock
+and asynchronous serial transfers.
+
+A Z80 firmware probe programmed WR4 for ×16 and wrote a byte at `$0D`.
+The Universal default completed the frame at the modeled keyboard rate,
+and the 19,200 Hz override completed it at 1,200 baud on both boards.
+Both production monitors still booted to CP/M with their board defaults.
+
 ## Serial model and host input
 
 The two SIOs model asynchronous WR0–WR7 programming, RR0–RR2, a three-byte

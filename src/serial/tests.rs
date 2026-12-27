@@ -161,6 +161,43 @@ fn baud_latches_are_independent_and_use_the_low_nibble() {
 }
 
 #[test]
+fn expansion_frames_wait_for_the_external_clock_and_use_wr4() {
+    let mut serial = SerialPorts::new();
+    let port = SerialPort::Expansion;
+    write_register(&mut serial, 0x0f, 4, 0x44); // Asynchronous x16, one stop bit.
+    write_register(&mut serial, 0x0f, 3, 0xc1); // Eight-bit receive.
+    write_register(&mut serial, 0x0f, 5, 0x68); // Eight-bit transmit.
+    serial.queue_receive(port, 0x41);
+    serial.write(0x0d, 0x42);
+    let start = 1_000_000;
+    serial.tick(0);
+    serial.tick(start);
+    assert_eq!(serial.received(port), 0);
+    assert_eq!(serial.transmit_start_edge(port), None);
+    assert_eq!(serial.transmitted(port), 0);
+
+    serial.set_expansion_clock(19_200);
+    assert_eq!(serial.baud(port), Some(1200.0));
+    serial.tick(start);
+    assert_eq!(serial.transmit_start_edge(port), Some(start));
+    let end = start + 66_667; // Ten bits at 1200 baud on the 8 MHz edge clock.
+    serial.tick(end - 1);
+    assert_eq!(serial.received(port), 0);
+    assert_eq!(serial.take_transmitted_frame(port), None);
+    serial.tick(end);
+    assert_eq!(serial.received(port), 1);
+    assert_eq!(serial.read(0x0d), 0x41);
+    assert_eq!(
+        serial.take_transmitted_frame(port),
+        Some(TransmittedFrame {
+            byte: 0x42,
+            start_edge: start,
+            end_edge: end,
+        })
+    );
+}
+
+#[test]
 fn higher_priority_sio_can_interrupt_before_lower_priority_reti() {
     let mut serial = SerialPorts::new();
     configure_keyboard(&mut serial);

@@ -19,7 +19,7 @@ use kayproemu::winchester::WinchesterDisk;
 
 use image_files::{BlankImage, export_winchester};
 
-const USAGE: &str = "Usage: kayproemu [--boot-rom FILE] [--character-rom FILE] [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen | --gui]
+const USAGE: &str = "Usage: kayproemu [--boot-rom FILE] [--character-rom FILE] [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--expansion-clock HZ] [--t-states COUNT] [--screen | --gui]
        kayproemu create-floppy NEWFILE
        kayproemu create-hard-disk NEWFILE
 Create commands write blank raw images without loading ROMs.\n\
@@ -29,6 +29,7 @@ An 8 KiB boot ROM selects the Universal board. A 4 KiB boot ROM selects the orig
 Floppy images may be TeleDisk (.td0), ImageDisk (.imd), or raw 400 KiB Kaypro media. --floppy-at sets the insertion T-state (default 0).\n\
 Hard disk images may be raw 10 MB Kaypro Winchester media or saved images with sector metadata. --save-hard-disk exports the mounted disk to a new file.\n\
 Repeat --keyboard-byte to queue keyboard bytes in hexadecimal. --keyboard-at sets the T-state for subsequent bytes (default 0).\n\
+--expansion-clock HZ overrides the SIO2 channel B input clock. Use 0 to disconnect it.\n\
 Use --screen to print the final video text display after the full budget.\n\
 The default trace shows reset, initial memory transfers, and I/O through the first unmodeled I/O read.";
 const DEFAULT_T_STATES: u64 = 2_500_000;
@@ -41,14 +42,24 @@ struct KeyboardInput {
     byte: u8,
 }
 
-/// Floppy insertion and keyboard input scheduled relative to reset.
+/// External inputs at startup and events scheduled relative to reset.
 struct BootInput<'a> {
     floppy: Option<FloppyDisk>,
     floppy_edge: u64,
     keyboard: &'a [KeyboardInput],
+    expansion_clock_hz: Option<u32>,
 }
 
 impl BootInput<'_> {
+    /// Power on with the optional external SIO clock already connected.
+    fn new_machine(&self, roms: RomImages) -> Kaypro10 {
+        let mut machine = Kaypro10::new(roms);
+        if let Some(hz) = self.expansion_clock_hz {
+            machine.serial_mut().set_expansion_clock(hz);
+        }
+        machine
+    }
+
     /// Apply due events before advancing the board by one edge.
     fn tick(&mut self, machine: &mut Kaypro10) -> Option<BusTransfer> {
         let edge = machine.elapsed_edges();
@@ -79,6 +90,7 @@ struct Options {
     hard_disk: Option<PathBuf>,
     save_hard_disk: Option<PathBuf>,
     keyboard: Vec<KeyboardInput>,
+    expansion_clock_hz: Option<u32>,
     edge_budget: u64,
     mode: RunMode,
 }
@@ -102,6 +114,7 @@ impl Options {
         let mut save_hard_disk = None;
         let mut keyboard = Vec::new();
         let mut keyboard_edge = 0;
+        let mut expansion_clock_hz = None;
         let mut t_states = None;
         let mut mode = RunMode::Trace;
         while let Some(option) = arguments.next() {
@@ -140,6 +153,15 @@ impl Options {
                         edge: keyboard_edge,
                         byte,
                     });
+                }
+                "--expansion-clock" if expansion_clock_hz.is_none() => {
+                    let hz = option_value(&mut arguments, &flag)?
+                        .to_str()
+                        .and_then(|value| value.parse::<u32>().ok())
+                        .ok_or_else(|| {
+                            argument_error("--expansion-clock needs a nonnegative frequency in Hz")
+                        })?;
+                    expansion_clock_hz = Some(hz);
                 }
                 "--t-states" if t_states.is_none() => {
                     let value = option_value(&mut arguments, &flag)?;
@@ -190,17 +212,19 @@ impl Options {
             hard_disk,
             save_hard_disk,
             keyboard,
+            expansion_clock_hz,
             edge_budget,
             mode,
         })
     }
 
-    /// Load scheduled media and borrow the startup keystrokes.
+    /// Load scheduled media and carry the host inputs into the session.
     fn boot_input(&self) -> io::Result<BootInput<'_>> {
         Ok(BootInput {
             floppy: self.floppy.as_ref().map(FloppyDisk::load).transpose()?,
             floppy_edge: self.floppy_edge,
             keyboard: &self.keyboard,
+            expansion_clock_hz: self.expansion_clock_hz,
         })
     }
 
@@ -275,9 +299,9 @@ fn run(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
             .as_ref()
             .expect("validated headless options"),
     )?;
-    let mut machine = Kaypro10::new(roms);
-    discard_headless_output(&mut machine);
     let mut input = options.boot_input()?;
+    let mut machine = input.new_machine(roms);
+    discard_headless_output(&mut machine);
     if let Some(disk) = options.load_hard_disk()? {
         machine.insert_hard_disk(disk);
     }
@@ -501,16 +525,21 @@ fn trace_boot(
     write_video_summary(output, machine)
 }
 
-/// Display the keyboard and printer settings established by the monitor.
+/// Display the keyboard, printer and any clocked expansion SIO settings.
 fn write_serial_summary(mut output: impl Write, machine: &Kaypro10) -> io::Result<()> {
     let serial = machine.serial();
     for (port, name) in [
         (SerialPort::Keyboard, "keyboard"),
         (SerialPort::Printer, "printer"),
+        (SerialPort::Expansion, "expansion"),
     ] {
+        let baud = serial.baud(port);
+        if port == SerialPort::Expansion && baud.is_none() {
+            continue;
+        }
         let [wr1, wr3, wr4, wr5] =
             [1, 3, 4, 5].map(|r| serial.write_register_value(port, r).unwrap());
-        if let Some(baud) = serial.baud(port) {
+        if let Some(baud) = baud {
             writeln!(
                 output,
                 "# SIO {name}: WR1={wr1:02x} WR3={wr3:02x} WR4={wr4:02x} WR5={wr5:02x}, {baud:.3} baud, RX frames={}, TX frames={}",
@@ -721,6 +750,44 @@ mod tests {
     }
 
     #[test]
+    fn launch_can_supply_or_disconnect_the_expansion_clock() {
+        use kayproemu::rom::UNIVERSAL_ROM_SIZE;
+
+        for (option, roms, expected) in [
+            (
+                "19200",
+                RomImages::new([0; ROM_SIZE], [0; ROM_SIZE]),
+                Some(19_200.0),
+            ),
+            (
+                "0",
+                RomImages::universal([0; UNIVERSAL_ROM_SIZE], [0; ROM_SIZE]),
+                None,
+            ),
+        ] {
+            let options = Options::parse(
+                [
+                    "--boot-rom",
+                    "boot",
+                    "--character-rom",
+                    "char",
+                    "--expansion-clock",
+                    option,
+                ]
+                .into_iter()
+                .map(OsString::from),
+            )
+            .unwrap();
+            let machine = options.boot_input().unwrap().new_machine(roms);
+            assert_eq!(machine.serial().baud(SerialPort::Expansion), expected);
+            let mut trace = Vec::new();
+            write_serial_summary(&mut trace, &machine).unwrap();
+            let trace = String::from_utf8(trace).unwrap();
+            assert_eq!(trace.contains("# SIO expansion:"), expected.is_some());
+        }
+    }
+
+    #[test]
     fn winchester_export_publishes_only_complete_new_images() {
         let directory = tempfile::tempdir().unwrap();
         let failed = directory.path().join("failed.img");
@@ -808,6 +875,7 @@ mod tests {
             floppy: Some(FloppyDisk::from_bytes(vec![0; IMAGE_BYTES]).unwrap()),
             floppy_edge: options.floppy_edge,
             keyboard: &[],
+            expansion_clock_hz: None,
         };
         for _ in 0..8 {
             input.tick(&mut machine);

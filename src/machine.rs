@@ -136,6 +136,8 @@ impl Kaypro10 {
     /// Power on with zeroed emulated RAM and the digital reset pulse asserted.
     #[must_use]
     pub fn new(roms: RomImages) -> Self {
+        let mut serial = SerialPorts::new();
+        serial.set_universal_board(roms.monitor.is_universal());
         Self {
             cpu: Z80a::new(),
             monitor_rom: roms.monitor,
@@ -143,7 +145,7 @@ impl Kaypro10 {
             video_cycle: None,
             floppy: Wd1793::new(),
             winchester: Wd1002::new(),
-            serial: SerialPorts::new(),
+            serial,
             printer_data: None,
             printer_output: VecDeque::new(),
             retain_printer_output: true,
@@ -182,6 +184,7 @@ impl Kaypro10 {
     ///
     /// Keep the mounted disks and the elapsed clock used by host input.
     pub fn replace_roms_and_reset(&mut self, roms: RomImages) {
+        self.serial.set_universal_board(roms.monitor.is_universal());
         self.monitor_rom = roms.monitor;
         self.video = Video::new(roms.character);
         self.ram.fill(0);
