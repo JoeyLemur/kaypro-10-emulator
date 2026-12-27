@@ -43,15 +43,17 @@ notices into the app's `Contents/Resources/Licenses` directory. Treat
 reference manuals, firmware, disk images, and conformance fixtures as
 separate works with their own terms and provenance.
 
-The [macOS icon artwork](assets/macos/kaypro-icon.png) was created with
-the built-in imagegen tool using this prompt.
+The built-in imagegen tool created the [macOS icon artwork](assets/macos/kaypro-icon.png)
+and revised it using this prompt.
 
-> Create a square macOS Dock icon for a Kaypro 10 emulator: a front-facing
-> 1980s blue-gray metal portable computer, with a large glowing green CRT on
-> the left and a single horizontal floppy drive on the right, set inside a
-> dark teal rounded-square tile. Use bold shapes and restrained bevels that
-> read at 16 pixels. Leave a narrow transparent margin around the tile, with
-> genuinely transparent corners. No lettering, logos, keyboard, or watermark.
+> Edit the existing square macOS Kaypro 10 Dock icon. Change only the floppy
+> drive: turn the horizontal drive and its disk slot 90 degrees so the black
+> bezel is tall and narrow and the slot runs top to bottom. Move that single
+> vertical drive to the extreme right edge of the front face, immediately
+> inside the case's blue right-hand rim. Fill the old horizontal drive area
+> with the same blue-gray faceplate metal. Preserve the green CRT, case
+> silhouette, viewing angle, lighting, dark teal rounded tile, framing, and
+> genuine corner transparency. Do not add lettering or a second drive.
 
 ## Emu198x Z80 MIT notice
 
