@@ -1,163 +1,123 @@
-# SDL3 frontend on macOS
+# Kaypro 10 user guide for macOS
 
-Install SDL3 and pkgconf with Homebrew. The Cargo `gui` feature builds
-the frontend against system SDL3. Use a release build to run the
-emulated 4 MHz clock at full speed.
+## Install and start
+
+From the repository root, with Rust and Homebrew installed, run the following commands.
 
 ```sh
 brew install sdl3 pkgconf
-pkg-config --modversion sdl3
-cargo build --release --locked --features gui
+cargo run --release --locked --features gui -- --gui
 ```
 
-The frontend renders the active 6545 raster from the character EPROM,
-display address and video attributes. The 80-column monitor modes use
-a 640×400 raster. SDL scales it with linear filtering and preserves its
-aspect ratio as the window changes size. On a Retina display SDL uses
-the full backing resolution. The GUI menus and status labels use
-antialiased Inter at the drawable resolution. The 6545 text uses the
-selected character ROM. The status bar retains its size in window
-points. Its drive lights hold each data-port read or write for 250 ms
-so brief transfers are visible. Polling controller status does not
-light the indicators. [SDL3 high-DPI behavior](https://wiki.libsdl.org/SDL3/README-highdpi)
+1. Open **Machine → Boot ROM…** and select your monitor ROM.
+2. Open **Machine → Character ROM…** and select `81-187.u31` (4 KiB).
+3. Open **Winchester → Select image…** and choose a hard disk image with
+   the matching CP/M version.
 
-## Keyboard
+   | Boot ROM | CP/M on the Winchester |
+   | --- | --- |
+   | `81-302.u42` (4 KiB) | [CP/M 2.2H](cpm-boot.md) |
+   | `81-478.u42` (8 KiB) | [CP/M 2.2u1](universal-boot.md) |
 
-Click the emulator window to focus it. Printable ASCII uses the host
-keyboard layout. Return, Backspace, Tab, Escape, Delete and Control
-combinations become their terminal bytes. The arrow keys send control
-codes H, J, K and L for left, down, up and right. The frontend queues
-every byte on the emulated serial keyboard, so the guest receives it
-at the Kaypro keyboard's baud rate. Close the window or press Command-Q
-to quit. [Serial keyboard details](serial-81-180.md)
+4. Leave the floppy drive empty and click **Start**. CP/M boots to `A0>`.
+   A bootable floppy in the drive can take precedence at startup.
 
-## Dial a TCP BBS
+The emulator remembers both ROM paths and the Winchester path. It restores
+them and starts automatically on the next launch once both ROMs are available.
+If a saved file has moved, select it again in the window. If the settings
+file is unwritable, the GUI reports the error and uses your selections
+for the current session. The file is at
+`~/Library/Application Support/Kayproemu/Kaypro 10/settings.json`.
 
-Use the **Modem** control to enable **Raw TCP** or **Telnet** on the Serial
-Data/Modem port. In a CP/M terminal, use `ATDThost:port` to dial. The GUI
-shows the call state and offers **Hang Up**.
-[Virtual modem setup and commands](virtual-modem.md)
+Use `--boot-rom FILE`, `--character-rom FILE`, and `--hard-disk FILE` with
+`--gui` to override saved paths for one launch. Floppy mounts last for the
+current session.
 
-## Configure the emulator in the window
+## Keyboard and display
 
-Launch with `target/release/kayproemu --gui` to choose media in the window.
-After opening a menu, use Up and Down to highlight an enabled item and
-Return to select it. Press Escape or click outside the menu to close it.
+Click the window to focus it. Typing uses your host keyboard layout for
+printable ASCII. The arrow keys send Control-H, Control-J, Control-K, and
+Control-L for Left, Down, Up, and Right. In an open menu, use Up and Down to
+highlight an item, Return to select it, and Escape to close the menu.
+Command-Q quits.
 
-- **Machine** contains **Boot ROM…** for a raw 4 KiB or 8 KiB monitor image
-  and **Character ROM…** for a raw 4 KiB character-generator image.
-- **Floppy** contains **Mount image…** for raw 400 KiB Kaypro, ImageDisk
-  (`.imd`), and TeleDisk (`.td0`) files. **Eject** removes the diskette.
-  After changing disks at the CP/M prompt, press Control-C so CP/M logs in
-  the new medium. **New blank image…** creates and mounts an empty 400 KiB
-  data disk. **Save as…** writes a new image and keeps it mounted for this
-  session. Use `.img`, `.raw`, or `.dsk` for a raw Kaypro disk with normal
-  sector marks and ascending sector IDs. Use `.imd` for ImageDisk and
-  TeleDisk sources or to retain deleted sector marks and custom interleave.
-  ImageDisk preserves each track's density, sector
-  order, IDs, sizes, and data marks. A filename without an extension gets
-  the suggested format's extension. [Floppy image formats](floppy-81-180.md)
-- **Winchester** contains **Select image…** for a raw 10 MiB Kaypro hard
-  disk or an emulator export with sector metadata. Choose the image that
-  matches the monitor ROM. **New blank image…** creates an empty Winchester
-  and selects it for the next reset or startup. **Save as…** writes the
-  mounted Winchester, including its sector metadata, to a new file. The
-  saved copy becomes the selected image and clears any staged Winchester
-  change. [CP/M Winchester reload](cpm-boot.md)
-- **Start** boots after both ROMs are selected. **Reset** restarts the
-  running machine and preserves RAM. When the button reads **Apply reset**,
-  it loads the staged ROM or Winchester changes and clears RAM. The monitor
-  may boot from the floppy if a bootable diskette is inserted.
+Resize the window to scale the display. The status bar shows mounted media,
+disk reads and writes, and active printer captures. An idle amber drive
+indicator means the disk has unsaved changes.
 
-The menus show the selected filenames. The status bar shows mounted media,
-drive activity, and active printer captures. An amber drive indicator marks
-unsaved changes while the drive is idle. Both blank-image actions write to
-new filenames using raw Kaypro geometry and the CP/M empty directory byte
-(`E5`). Both blank formats are also available from
-the [command line](../README.md#create-blank-disk-images).
-The GUI saves all three ROM and Winchester paths as soon as their selections
-are accepted. On macOS they are stored in
-`~/Library/Application Support/Kayproemu/Kaypro 10/settings.json`. Launching
-again with `--gui` restores the selections and boots automatically when both
-ROMs are available. If a saved file has moved, the GUI reports the missing
-media and lets you select a replacement. `--boot-rom`, `--character-rom`, and
-`--hard-disk` override saved paths for a single launch. Floppy selections are
-per session. If the settings directory or file is unwritable, selections
-still apply to the running session and the GUI reports the persistence
-failure. A successful Winchester Save As keeps its exported image and
-adopts that copy even if saving the preference fails.
-[SDL preference path](https://wiki.libsdl.org/SDL3/SDL_GetPrefPath)
+## Mount or create a disk
 
-Guest writes modify the disk copies in memory. Save to a new filename to
-keep the source image intact. Ejecting a modified floppy offers **Save As
-and Eject**, **Discard and Eject**, or **Cancel**. Replacing a modified floppy
-offers the same choices for the outgoing image. Closing the window or pressing
-Command-Q with unsaved disk changes offers **Save As and Quit**,
-**Discard and Quit**, or **Cancel**. If both disks have unsaved changes,
-**Save As and Quit** opens a floppy save panel followed by a Winchester
-save panel. Canceling a panel or encountering a save error leaves the
-session open and the mounted disks available. [SDL3 native save dialog](https://wiki.libsdl.org/SDL3/SDL_ShowSaveFileDialog)
+| Task | Choose |
+| --- | --- |
+| Insert a floppy | **Floppy → Mount image…**. Accepts 400 KiB raw Kaypro images, ImageDisk (`.imd`), and TeleDisk (`.td0`). |
+| Remove a floppy | **Floppy → Eject**. |
+| Create a floppy | **Floppy → New blank image…**. Creates and mounts a 400 KiB CP/M data disk. |
+| Replace the Winchester | **Winchester → Select image…**. Accepts 10,653,696-byte raw Kaypro images and emulator exports with sector metadata. Click **Apply reset** to mount the selection in a running machine. |
+| Create a Winchester | **Winchester → New blank image…**. Creates a raw image and selects it for the next start or reset. Install CP/M before booting from it. |
 
-Launching the GUI with `--save-hard-disk NEWFILE` requests an automatic
-Winchester export on quit. If the export fails, choose **Save As and Quit**
-for a different filename, keep the export pending for the next quit, or
-disable it for this session. The automatic export leaves the remembered
-image path as selected in the window.
+After swapping a floppy at the CP/M prompt, press Control-C to log in the
+new disk. If CP/M booted from the Winchester, use `DIR C:` to list the
+floppy. **Reset** preserves guest RAM. **Apply reset** applies a staged ROM
+or Winchester change and clears RAM.
+[Floppy formats](floppy-81-180.md#supported-disk-images) · [Create images from the command line](../README.md#create-blank-disk-images)
 
-On SDL render-device reset the frontend rebuilds the display and label
-textures. If the renderer fails, the frontend tries a software renderer
-with the same emulated session. If that also fails, the machine pauses
-and the window offers the usual save-and-quit flow, including any requested
-automatic Winchester export. If you cancel, close the window again to
-reopen the save-and-quit flow. [SDL render events](https://wiki.libsdl.org/SDL3/SDL_EventType)
+## Save and quit
+
+CP/M writes to the disk copies in memory. Choose **Save as…** from the
+drive’s menu and give it a new filename to keep the changes. The mounted
+disk stays available. The saved Winchester retains sector metadata and
+becomes the startup image. Save any Winchester changes before selecting
+a replacement. Saving supersedes any staged Winchester selection, and
+applying a replacement over unsaved writes requires confirmation.
+
+For a floppy, use `.img`, `.raw`, or `.dsk` for standard Kaypro geometry
+with ascending sector IDs and normal data marks. Use `.imd` to save a
+TeleDisk image or to preserve track details such as custom interleave and
+deleted sector marks. The save panel suggests an extension.
+
+If you eject or replace a modified floppy, the GUI offers to save, discard,
+or cancel. When you quit with unsaved disk changes, choose **Save As and
+Quit**, **Discard and Quit**, or **Cancel**. With changes on both drives,
+the floppy save panel opens first. Canceling a save panel or encountering
+a save error keeps the session open.
+
+For a one-time Winchester export on quit, launch with
+`--save-hard-disk NEWFILE`. The GUI keeps the existing startup selection.
+If the export fails, you can choose a new path, retry on the next quit, or
+disable automatic export for the session.
 
 ## Capture printer output
 
-Open **Capture** and choose **Capture parallel printer…** or
-**Capture serial printer…**. Both offer **New File**, **Append**, and
-**Overwrite**. **Append** adds bytes to an existing file. **Overwrite** asks
-for confirmation before replacing the selected file's contents. On macOS,
-Linux, and Windows, the emulator compares the identity of the open files
-before appending or truncating. Alternate names and hard links to an active
-capture are rejected. Use separate files to capture both printers at the
-same time. The menu shows each active destination under
-**Stop parallel capture** or **Stop serial capture**.
-Captures stay active across an emulator reset and close on normal quit.
+Open **Capture → Capture parallel printer…** or
+**Capture → Capture serial printer…**. Choose **New File**, **Append**,
+or **Overwrite**. Overwrite requires confirmation. Use a separate file for
+each printer. The files contain the raw printer bytes, including control
+codes. Choose **Stop parallel capture** or **Stop serial capture** to
+finish. Captures survive an emulator reset and close on quit.
 
-Both printer endpoints stay ready when capture is off. The files contain
-the guest's printer bytes, including line endings and printer control codes.
-Serial capture records each completed frame at the baud rate and framing
-configured by the guest. In CP/M, use `STAT LST:=TTY:` for the Serial Printer
-or `STAT LST:=LPT:` for the parallel printer. Print a text file with a command
-such as `PIP LST:=A:REPORT.TXT`.
-[Serial port assignments](serial-81-180.md#board-decode-and-clocks) · [Parallel printer signals](board-81-180.md#parallel-printer)
+At the CP/M prompt, use `STAT LST:=LPT:` for the parallel printer or
+`STAT LST:=TTY:` for the Serial Printer. To print a file, enter
+`PIP LST:=A:REPORT.TXT`.
 
-On macOS, CP/M 2.2H and 2.2u1 produced the expected raw bytes in the parallel
-capture. Tests verified stopping capture, appending a second print, and
-canceling or confirming an overwrite. These tests used automated dialog
-responses. Separate smoke tests opened the native new-file and existing-file
-pickers.
+## Dial a TCP BBS
 
-The serial checks also ran on macOS with CP/M 2.2H and 2.2u1. With both
-captures active, jobs sent to `TTY:` and `LPT:` went to separate files.
-Stopping, appending, and overwriting the serial capture left the parallel
-file intact. The checks used automated dialog responses and opened both
-native serial capture pickers separately.
+Open **Modem** and choose **Raw TCP** or **Telnet**, as required by the BBS.
+In a CP/M communications program, select the Serial Data/Modem port and
+start with 1200 baud, 8N1. Enter `ATDThost:port`, substituting the BBS
+address. Use **Modem → Hang Up** to end the call.
+[Virtual modem setup and Hayes commands](virtual-modem.md)
 
-A regression renames an active capture, creates a hard link to it, and
-reuses the original path for a different file. The checks reject append
-and overwrite through the hard link, leave the captured bytes intact, and
-allow the distinct replacement. The capture module and these tests
-type-check for Windows x86-64. The regression ran on macOS.
+## macOS verification
 
-## Boot either monitor
+<details>
+<summary>Reproduce the two-ROM boot and save check</summary>
 
 Choose the matching Winchester image and copy it to a scratch path.
-Use the 2.2H copy with `81-302.u42` or the 2.2u1 copy with
-`81-478.u42`. Both use `81-187.u31` for the character ROM.
+Use the ROM and CP/M pairings above.
 [Prepare a CP/M 2.2H image](cpm-boot.md) · [CP/M 2.2u1 fixture](universal-boot.md)
 
 ```sh
+cargo build --release --locked --features gui
 scratch=$(mktemp -d)
 cp /path/to/cpm2h.hd "$scratch/81-302.hd"
 cp /path/to/kaypro10.hd "$scratch/81-478.hd"
@@ -182,7 +142,10 @@ file on the scratch Winchester. `DIR SDLTEST.COM` lists the new file.
 On normal window close, `--save-hard-disk` exports the mounted copy
 to a new file. The original image is opened read-only.
 
-## macOS verification
+</details>
+
+<details>
+<summary>Desktop and printer test records</summary>
 
 In the renderer recovery check, both monitor ROMs booted CP/M and wrote a
 file to a scratch Winchester. An instrumented native build injected a
@@ -261,3 +224,23 @@ After more CP/M writes to both drives, **Save As and Quit** saved both images.
 After relaunch and floppy remount, CP/M read both files back. The scratch
 source images matched their originals. The tests used automated dialog
 responses and a separate smoke test opened the native floppy save dialog.
+
+On macOS, CP/M 2.2H and 2.2u1 produced the expected raw bytes in the parallel
+capture. Tests verified stopping capture, appending a second print, and
+canceling or confirming an overwrite. These tests used automated dialog
+responses. Separate smoke tests opened the native new-file and existing-file
+pickers.
+
+The serial checks also ran on macOS with CP/M 2.2H and 2.2u1. With both
+captures active, jobs sent to `TTY:` and `LPT:` went to separate files.
+Stopping, appending, and overwriting the serial capture left the parallel
+file intact. The checks used automated dialog responses and opened both
+native serial capture pickers separately.
+
+A regression renames an active capture, creates a hard link to it, and
+reuses the original path for a different file. The checks reject append
+and overwrite through the hard link, leave the captured bytes intact, and
+allow the distinct replacement. The capture module and these tests
+type-check for Windows x86-64. The regression ran on macOS.
+
+</details>

@@ -6,20 +6,13 @@ Windows and Linux are additional target platforms.
 
 ## Run the SDL3 frontend on macOS
 
+Follow the [Kaypro 10 user guide](docs/sdl3-frontend.md) to choose ROMs,
+boot CP/M, mount and save disks, capture printer output, or dial a TCP BBS.
+
 ```sh
 brew install sdl3 pkgconf
 cargo run --release --locked --features gui -- --gui
 ```
-
-Choose the boot and character ROMs under **Machine** and the hard disk
-under **Winchester**, then click **Start**. The GUI remembers these
-selections between launches. The **Floppy** menu mounts and ejects
-diskettes. Both drive menus have a **Save as…** action.
-Resize the high-DPI window to scale the 6545 display. The bottom status bar
-shows mounted disks, drive activity, and active printer captures. The
-[SDL3 frontend guide](docs/sdl3-frontend.md) covers both monitor ROMs,
-keyboard controls, scratch disks, printer capture, and the Hayes-compatible
-[TCP BBS modem](docs/virtual-modem.md).
 
 ## Create blank disk images
 
