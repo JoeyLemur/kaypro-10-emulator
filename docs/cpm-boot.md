@@ -1,5 +1,10 @@
 # Boot Kaypro 10 CP/M 2.2H
 
+Use your copy of `k10hload.td0` to install CP/M 2.2H for the original
+`81-302.u42` monitor. The installation writes a bootable Winchester image.
+Build the headless release and run the examples from the repository root.
+[Command-line build](../BUILD.md#command-line-release) · [Example media paths](README.md#running-the-examples)
+
 `disks/k10hload.td0` is the CP/M 2.2H System Load disk. Its TeleDisk
 2.1 archive uses advanced compression and contains 800 addressable
 512-byte sectors. The loader preserves their interleave and the head ID
@@ -12,7 +17,7 @@ The floppy boots into Kaypro's reload program. The program installs CP/M
 on the Winchester and copies utilities from diskette 1. At floppy boot
 the drives are A: for the floppy and B: and C: for the Winchester. With
 the floppy drive empty at reset, the Winchester becomes A: and B:.
-[Kaypro 10 User Guide, boot drive assignments](https://www.bitsavers.org/pdf/kaypro/Kaypro_10_Users_Guide_1983.pdf#page=47)
+[Kaypro 10 User Guide, boot drive assignments](https://bitsavers.trailing-edge.com/pdf/kaypro/Kaypro_10_Users_Guide_1983.pdf#page=47)
 
 ## Reproduce the boot
 
@@ -29,9 +34,9 @@ character cells using the CRTC's display address.
 
 ```sh
 work=$(mktemp -d)
-cargo run --release --locked -- create-hard-disk "$work/blank.hd"
+target/release/kayproemu create-hard-disk "$work/blank.hd"
 
-cargo run --release --locked -- \
+target/release/kayproemu \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31 \
   --floppy disks/k10hload.td0 \
@@ -41,12 +46,16 @@ cargo run --release --locked -- \
   --save-hard-disk "$work/cpm2h.hd"
 ```
 
-The run completes the diskette 1 reload and waits for diskette 2. For
-the CP/M boot check, reset with the floppy drive empty by launching a
-second run with just the saved Winchester.
+The run completes the diskette 1 reload and waits for diskette 2. The
+bootable `cpm2h.hd` is in the directory named by `$work`.
+
+### Cold boot the saved Winchester
+
+Use the same shell to launch a run with the saved Winchester and an empty
+floppy drive.
 
 ```sh
-cargo run --release --locked -- \
+target/release/kayproemu \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31 \
   --hard-disk "$work/cpm2h.hd" --t-states 65000000 --screen
@@ -65,3 +74,6 @@ reload. CP/M then accepts commands at `A0>`. Rerunning the Winchester
 boot with `--t-states 80000000` and
 `--keyboard-at 65000000 --keyboard-byte 44 --keyboard-byte 49 --keyboard-byte 52 --keyboard-byte 0d`
 ran `DIR`, listed the installed utilities, and returned to `A0>`.
+
+To use the image in the desktop frontend, select `cpm2h.hd` from the
+Winchester menu with the same ROM pair. [Desktop setup](sdl3-frontend.md#install-and-start)

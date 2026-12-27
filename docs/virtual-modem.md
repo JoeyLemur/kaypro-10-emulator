@@ -28,13 +28,17 @@ In NVT mode, outbound CRLF stays together and a bare CR is sent as CR NUL
 after a short wait based on the programmed serial rate and emulated clock.
 [Telnet protocol](https://datatracker.ietf.org/doc/html/rfc854) · [Binary transmission](https://www.rfc-editor.org/info/rfc856/)
 
+## Return to command mode
+
 To return to command mode, pause sending for one second, type `+++` without
 Return, and wait one more second for `OK`. The modem measures silence
 between emulated serial frames, so a host stall or time spent in a file
 picker does not complete the guard interval. Use `ATO` to resume the
 session or `ATH` to hang up. The toolbar changes from **Modem Online** to
 **Modem Command** while the TCP call stays open.
-[Hayes command mode and guard time](https://www.bitsavers.org/pdf/hayes/Hayes_44-012_Technical_Reference_For_Hayes_Modem_Users_1993.pdf#page=64)
+[Hayes command mode and guard time](https://bitsavers.trailing-edge.com/communications/hayes/Hayes_44-012_Technical_Reference_For_Hayes_Modem_Users_1993.pdf#page=64)
+
+## Connection and flow control
 
 The modem consumes a prompt LF after the dial command's CR across TCP
 connection completion. Input other than line feed cancels a dial that is
@@ -59,6 +63,8 @@ interrupted input and ends any active or pending call with `NO CARRIER`
 when result codes are enabled. Press Return to end the interrupted command
 line before issuing a fresh command.
 
+## Hayes commands
+
 | Commands | Effect |
 | --- | --- |
 | `AT`, `ATD`, `ATDT`, `ATDP`, `ATH0`, `ATO0` | Check the modem, dial a TCP address, hang up, or resume data mode. |
@@ -74,22 +80,5 @@ keep their own capture controls.
 
 ## Connection check
 
-On macOS, a polling terminal running in CP/M at 1200 baud, 8N1 dialed a
-loopback TCP server using `81-302.u42` with Raw TCP and `81-478.u42` with
-Telnet. Both sessions received the welcome text, exchanged two messages,
-entered command mode with `+++`, resumed with `ATO`, and closed with `ATH`.
-The Telnet server verified the option replies and both servers observed
-TCP EOF after hang-up. The GUI tests used automated mode selection and
-confirmed the saved mode in the emulator's settings.
-
-In a later native macOS check with the same ROMs and protocols, the
-loopback server acknowledged the first message and shut down its sending
-side. CP/M entered command mode, resumed with `ATO`, sent a second
-message successfully, and then closed the connection with `ATH`.
-
-The modem regression tests bind ephemeral ports on IPv4 loopback. Run them
-explicitly where the test process can open loopback sockets.
-
-```sh
-cargo test --locked --features gui --bin kayproemu frontend::modem::tests:: -- --ignored
-```
+The recorded macOS runs exercised Raw TCP, Telnet, Hayes command mode, and
+peer half-close behavior. [Virtual modem verification](verification.md#virtual-modem-results)

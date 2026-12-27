@@ -1,13 +1,11 @@
 # Kaypro 10 81-180 serial I/O
 
-The serial wiring follows drawing 81-181 sheets 2A and 2E in
-`reference/Kaypro_Schematics.pdf` (PDF pages 4 and 8). The September
-1985 Kaypro Technical Manual covers the keyboard cable in section 13
-and the I/O ports in section 16. The local Z80A CPU specifications
-describe the processor's Mode 2 acknowledge cycle. The SIO register
+The serial wiring follows drawing 81-181, sheets 2A and 2E (PDF pages 4
+and 8). The September 1985 Kaypro Technical Manual covers the keyboard
+cable in section 13 and the I/O ports in section 16. The SIO register
 behavior follows the Serial Input/Output chapter of Zilog's Z80 CPU
 Peripherals manual.
-[Kaypro schematics](https://retrocmp.de/kaypro/1982_Kaypro_10_83_Schematics_NLS.pdf) · [Kaypro Technical Manual](https://bitsavers.trailing-edge.com/pdf/kaypro/1484-F_Kaypro_Technical_Manual_Sep85.pdf) · [Zilog Z80 CPU Peripherals](https://www.z80.info/zip/um0081.pdf#page=245)
+[Kaypro schematics](https://retrocmp.de/kaypro/1982_Kaypro_10_83_Schematics_NLS.pdf) · [Kaypro Technical Manual](https://bitsavers.trailing-edge.com/pdf/kaypro/1484-F_Kaypro_Technical_Manual_Sep85.pdf) · [Zilog Z80 CPU Peripherals](https://computers.baffa.tec.br/pages/datasheet/zilog_z80_family.pdf#page=245)
 
 ## Board decode and clocks
 
@@ -27,7 +25,7 @@ Within each controller, channel A precedes B, and receive precedes
 transmit and external/status. The board drives `/INT`, supplies the
 SIO vector for an `/M1` and `/IORQ` acknowledge, and passes RETI opcode
 fetches to the daisy chain.
-[Kaypro 10 Theory of Operation, I/O and baud clocks](https://retrocmp.de/kaypro/1984_Kaypro_10_Theory-of-Operation_OCR.pdf#page=9) · [Zilog SIO interrupt priorities and vectors](https://www.z80.info/zip/um0081.pdf#page=248)
+[Kaypro 10 Theory of Operation, I/O and baud clocks](https://retrocmp.de/kaypro/1984_Kaypro_10_Theory-of-Operation_OCR.pdf#page=9) · [Zilog SIO interrupt priorities and vectors](https://computers.baffa.tec.br/pages/datasheet/zilog_z80_family.pdf#page=248)
 
 J5 pin 2 carries keyboard-to-computer data and pin 4 carries the reverse
 direction. U23 B's active-low CTS and DCD inputs are tied low. U53 divides
@@ -78,7 +76,7 @@ holds the affected FIFO entry and its status until WR0 Error Reset. CTS
 and DCD changes latch RR0 regardless of WR1. The external/status
 interrupt request requires an enabled transition. Reset External/Status
 can expose a later change and generate a new request.
-[Zilog SIO interrupt behavior](https://www.z80.info/zip/ZilogProductSpecsDatabook129-143.pdf#page=9)
+[Zilog SIO interrupt behavior](https://computers.baffa.tec.br/pages/datasheet/zilog_z80_family.pdf#page=314)
 
 Host endpoints exchange bytes at emulated frame boundaries. Keyboard
 input uses fixed 8N1 framing and samples it with the guest's SIO divisor.
@@ -87,7 +85,7 @@ For receive words under eight data bits, the FIFO keeps the parity bit
 when enabled and fills unused high bits with ones. In transmit
 five-or-less mode, a leading-one marker in the written byte selects
 the number of data bits sent.
-[Zilog Z80 CPU Peripherals, WR0 and WR3–WR5](https://www.z80.info/zip/um0081.pdf#page=295)
+[Zilog Z80 CPU Peripherals, WR0 and WR3–WR5](https://computers.baffa.tec.br/pages/datasheet/zilog_z80_family.pdf#page=295)
 
 Synchronous protocols, hardware DMA and WAIT/READY, and the keyboard's
 internal key scanning and sound are outside the byte-level model.
@@ -122,11 +120,13 @@ The [captured trace](traces/81-302-serial.csv) uses the
 synthetic Winchester image. The probe boot code calls the monitor's
 console input entry at `$002D`. After receiving `$41`, it calls the
 monitor's keyboard output routine at `$0030` with `$04` in C. The trace
-records the serial data-port strobes and complete frames while keeping
-the data bytes out of the CSV.
+records the serial data-port strobes and complete frames. The example uses
+Python 3 to write the probe into a scratch image.
+[Example setup](README.md#running-the-examples)
 
 ```sh
-disk=$(mktemp)
+work=$(mktemp -d)
+disk="$work/probe.hd"
 python3 - "$disk" <<'PY'
 import struct
 import sys
@@ -147,12 +147,11 @@ with open(sys.argv[1], "wb") as image:
     image.truncate(10_653_696)
     image.write(sector)
 PY
-cargo run --release --locked -- \
+target/release/kayproemu \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31 \
-  --hard-disk "$disk" --keyboard-byte 41 --t-states 23200000 > /tmp/81-302-serial.csv
-diff -u docs/traces/81-302-serial.csv /tmp/81-302-serial.csv
-rm "$disk"
+  --hard-disk "$disk" --keyboard-byte 41 --t-states 23200000 > "$work/boot.csv"
+diff -u docs/traces/81-302-serial.csv "$work/boot.csv"
 ```
 
 | CPU edge | Observation |

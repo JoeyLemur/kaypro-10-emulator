@@ -1,10 +1,9 @@
 # Kaypro 10 81-180 floppy controller
 
-The board wiring follows drawing 81-181, sheets 2A and 2D, in
-`reference/Kaypro_Schematics.pdf` (PDF pages 4 and 7). The controller
-registers, commands, and byte transfers follow the October 1979 FD179x
-datasheet in `reference/`. U73 is the WD9216 data separator.
-[Kaypro 10 schematics](https://retrocmp.de/kaypro/1982_Kaypro_10_83_Schematics_NLS.pdf) · [WD FD179x datasheet](https://www.bitsavers.org/components/westernDigital/FD179X-01_Data_Sheet_Oct1979.pdf) · [WD9216 data separator](https://www.bitsavers.org/components/westernDigital/_dataBooks/wd1984storageProducts_01.pdf#page=171)
+The board wiring follows drawing 81-181, sheets 2A and 2D (PDF pages 4 and
+7). The controller registers, commands, and byte transfers follow the
+October 1979 FD179x datasheet. U73 is the WD9216 data separator.
+[Kaypro 10 schematics](https://retrocmp.de/kaypro/1982_Kaypro_10_83_Schematics_NLS.pdf) · [WD FD179x datasheet](https://bitsavers.trailing-edge.com/components/westernDigital/FD179X-01_Data_Sheet_Oct1979.pdf) · [WD9216 data separator](https://bitsavers.trailing-edge.com/components/westernDigital/_dataBooks/wd1984storageProducts_01.pdf#page=171)
 
 ## Board signals
 
@@ -16,8 +15,8 @@ datasheet in `reference/`. U73 is the WD9216 data separator.
 | U43 and U40 | U43 NORs the active-high DRQ and INTRQ outputs. U40 ORs that result with physical `/HALT` to drive physical `/NMI`. The resulting NMI is asserted when HALT and either request are asserted. A pending request can assert NMI again if the CPU leaves HALT and later halts again. |
 | Master reset | Board reset clears pending requests. Releasing reset loads sector `$01` and starts Restore at the slowest step rate. The mounted disk and physical head position survive warm reset. |
 
-The controller advances every eight 4 MHz CPU edges. The model uses the
-1 MHz step intervals of 6, 12, 20, and 30 ms, 30 ms head settling when
+The 1 MHz controller advances once per eight CPU clock edges. The model uses
+step intervals of 6, 12, 20, and 30 ms, 30 ms head settling when
 requested, and a 200 ms revolution. Byte intervals are 32 µs in MFM and
 64 µs in FM. Index starts
 at a deterministic phase with a 2 ms pulse. CPU register side effects
@@ -33,7 +32,7 @@ ID matches and the data mark is missing, the command reports Record Not
 Found after 30 FM or 43 MFM byte periods. When data is present, status
 and INTRQ reflect completion after both CRC bytes. A bad data CRC stops
 a multiple-record read on the failing sector.
-[FD179x datasheet, Type II commands](https://www.bitsavers.org/components/westernDigital/FD179X-01_Data_Sheet_Oct1979.pdf#page=12)
+[FD179x datasheet, Type II commands](https://bitsavers.trailing-edge.com/components/westernDigital/FD179X-01_Data_Sheet_Oct1979.pdf#page=12)
 
 ## Supported disk images
 
@@ -57,7 +56,7 @@ marks on every track.
 ImageDisk output keeps the emulated FM/MFM density, rotational sector order,
 mapped IDs, sizes, and unavailable, deleted, and bad-CRC flags. Use `.imd`
 when saving a mounted TeleDisk image or a raw disk formatted with custom
-interleave. [Saving from the GUI](sdl3-frontend.md)
+interleave. [Saving from the GUI](sdl3-frontend.md#save-and-quit)
 
 ImageDisk modes 2 and 5 use the drive's 250 kbps reference rate. Modes
 1 and 4 use the same byte timing, as for a 300 kbps capture of 250 kbps
@@ -75,12 +74,12 @@ ID field is passed over so it cannot match a WD1793 sector search. The
 loader uses per-track FM/MFM flags when explicit FM tracks are present.
 It uses the global FM flag for archives without explicit FM track marks.
 The Kaypro 10 G reload disk uses MFM data tracks and an extra FM track
-despite setting the global FM flag. The
-same drive rate and sector size limits apply as for ImageDisk. Legacy
-1.x advanced compression and split-volume archives are unsupported.
+despite setting the global FM flag. The same drive rate and sector size
+limits apply as for ImageDisk. Advanced compression requires a
+single-volume TeleDisk 2.x archive.
 The signature also identifies TD0 on files whose length differs from
 the fixed raw size.
-[TeleDisk format notes](https://old-file-viewer.bobpritchett.com/docs/teledisk-format/) · [Mixed-density discussion in the ImageDisk manual](https://oldcomputers.dyndns.org/public/pub/manuals/imd.pdf#page=40) · [Sydex track and sector flags](https://bitsavers.trailing-edge.com/pdf/sydex/Teledisk_1.05_Sep88.pdf#page=17) · [CP/M 2.2H boot verification](cpm-boot.md)
+[TeleDisk format notes](https://old-file-viewer.bobpritchett.com/docs/teledisk-format/) · [Mixed-density discussion in the ImageDisk manual](https://oldcomputers-ddns.org/public/pub/manuals/imd.pdf#page=40) · [Sydex track and sector flags](https://bitsavers.trailing-edge.com/pdf/sydex/Teledisk_1.05_Sep88.pdf#page=17) · [CP/M 2.2H boot](cpm-boot.md)
 
 The raw geometry follows the Kaypro disk layout. The loaders generate
 index and address marks and approximate the gaps between sectors.
@@ -107,19 +106,21 @@ newly generated all-zero disk image. It collapses consecutive polls of
 the same status value at the same instruction. For data-port access it
 records only the decoded low port byte and omits the data. Each `nmi-*`
 row reports a rising assertion of the gated NMI input.
+[Example setup](README.md#running-the-examples)
 
 ```sh
-disk=$(mktemp)
-dd if=/dev/zero of="$disk" bs=512 count=800
-cargo run --release --locked -- \
+work=$(mktemp -d)
+dd if=/dev/zero of="$work/blank.img" bs=512 count=800
+target/release/kayproemu \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31 \
-  --floppy "$disk" --t-states 21832000 > /tmp/81-302-floppy.csv
+  --floppy "$work/blank.img" --t-states 21832000 > "$work/boot.csv"
 floppy_rows() {
   awk -F, '$5 == "floppy" || /^# floppy / || /^# repeated floppy /' "$1"
 }
-diff -u <(floppy_rows docs/traces/81-302-floppy.csv) <(floppy_rows /tmp/81-302-floppy.csv)
-rm "$disk"
+floppy_rows docs/traces/81-302-floppy.csv > "$work/expected.csv"
+floppy_rows "$work/boot.csv" > "$work/actual.csv"
+diff -u "$work/expected.csv" "$work/actual.csv"
 ```
 
 | CPU edge | Observation |
@@ -138,7 +139,6 @@ status `$00` at edge 44,472,954. Encoding the same image as an IMD with the same
 sector order reproduces both traces byte-for-byte. The `k10hload.td0` image
 and its ImageDisk export also produced identical traces through 25 million
 T-states. With no image, the first Restore follows the same sequence. The
-drive emits no index pulse,
-so the monitor times out its index poll and reads Winchester status at
-port `$87` and edge 45,593,972.
+drive emits no index pulse, so the monitor times out its index poll and
+reads Winchester status at port `$87` and edge 45,593,972.
 [Winchester initialization trace](winchester-81-180.md#monitor-boot-verification)

@@ -1,10 +1,11 @@
-# Kaypro 10 diagnostic floppy
+# Kaypro 10 Winchester diagnostics
 
-The local `disks/k10hdiag.img` contains all eight members of `k10hdiag.zip`
-in CP/M user area 0. It is a 409,600-byte raw Kaypro data diskette with
-one 5,120-byte reserved track, 2 KiB allocation blocks, and 64 directory
-entries. Extracted payloads matched the ZIP byte for byte. The five-byte
-`K10CPM-2.2H` marker is padded with `$1A` to one CP/M record.
+The examples use a local CP/M 2.2H Winchester and a prepared diagnostic
+floppy. If you start with `k10hdiag.zip`, put its eight files in CP/M user
+area 0 on a raw Kaypro data diskette. The reference `disks/k10hdiag.img`
+is 409,600 bytes with one 5,120-byte reserved track, 2 KiB allocation
+blocks, and 64 directory entries. Its extracted payloads matched the ZIP.
+The five-byte `K10CPM-2.2H` marker is padded with `$1A` to one CP/M record.
 [Kaypro floppy geometry](floppy-81-180.md#supported-disk-images) · [CP/M filesystem format](https://manpages.debian.org/testing/cpmtools/cpm.5.en.html)
 
 SHA-256 of the generated image is
@@ -12,13 +13,14 @@ SHA-256 of the generated image is
 
 ## Access the diskette from CP/M
 
-Use the Winchester image made by the [CP/M boot procedure](cpm-boot.md).
-Keep the floppy drive empty at reset so CP/M boots from the Winchester
-and assigns the floppy drive C:. `--floppy-at 65000000` inserts the data
-diskette after the `81-302.u42` boot has reached `A0>`.
+Build the headless release. Set `cpm_disk` to your CP/M 2.2H Winchester and
+set `diag_floppy` if your diagnostic diskette is at another path.
+`--floppy-at 65000000` leaves the floppy drive empty at reset and inserts
+the data diskette after the Winchester boots. CP/M assigns the floppy C:.
+[Command-line build](../BUILD.md#command-line-release) · [CP/M 2.2H setup](cpm-boot.md)
 
 ```sh
-cpm_disk="$work/cpm2h.hd"
+cpm_disk=/path/to/cpm2h.hd
 
 cpm_keys() {
   printf '%s\r' "$1" | od -An -v -t x1 |
@@ -26,7 +28,7 @@ cpm_keys() {
 }
 
 kaypro_diag() {
-  cargo run --release --locked -- \
+  target/release/kayproemu \
     --boot-rom roms/81-302.u42 \
     --character-rom roms/81-187.u31 \
     --hard-disk "$cpm_disk" \
@@ -151,8 +153,8 @@ filled with `$E5`.
 
 ## Run `HDFMTN` from `k10udiag.zip`
 
-The local `disks/k10udiag.img` data floppy contains all 15 files from
-`disks/k10udiag.zip` in CP/M user area 0. Its SHA-256 is
+The reference `disks/k10udiag.img` is a Kaypro data floppy with all 15 files
+from `k10udiag.zip` in CP/M user area 0. Its SHA-256 is
 `d3e70ea01ebbd63aa98b14f112c8c6d27daa9562cdbb5ab912645d3f22d16c5d`.
 Use a separate scratch Winchester. A full `HDFMTN` format overwrites its
 system area and data.

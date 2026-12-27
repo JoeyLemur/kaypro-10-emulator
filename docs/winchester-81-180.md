@@ -1,13 +1,13 @@
 # Kaypro 10 81-180 Winchester interface
 
 The MFM controller is a Western Digital WD1002-HDO behind the 81-212A
-host adapter. The mainboard wiring follows drawing 81-181 sheets 2A and
-2D in `reference/Kaypro_Schematics.pdf` (PDF pages 4 and 7). The register
+host adapter. The mainboard wiring follows drawing 81-181, sheets 2A and
+2D (PDF pages 4 and 7). The register
 addresses are listed in the September 1985 Kaypro Technical Manual,
 page 16-15. The adapter decode is documented in Douglas Miller's
 81-212A redraw. Controller behavior follows sections 2 and 5–7 of the
 Western Digital OEM manual.
-[Kaypro schematics](https://retrocmp.de/kaypro/1982_Kaypro_10_83_Schematics_NLS.pdf) · [Kaypro Technical Manual](https://bitsavers.trailing-edge.com/pdf/kaypro/1484-F_Kaypro_Technical_Manual_Sep85.pdf#page=157) · [81-212A adapter drawing archive](https://retrocmp.de/dwnld/k10-wd1002.zip) · [WD1002-05/HDO OEM manual](https://www.bitsavers.org/pdf/westernDigital/WD100x/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf)
+[Kaypro schematics](https://retrocmp.de/kaypro/1982_Kaypro_10_83_Schematics_NLS.pdf) · [Kaypro Technical Manual](https://bitsavers.trailing-edge.com/pdf/kaypro/1484-F_Kaypro_Technical_Manual_Sep85.pdf#page=157) · [81-212A adapter drawing archive](https://retrocmp.de/dwnld/k10-wd1002.zip) · [WD1002-05/HDO OEM manual](https://bitsavers.trailing-edge.com/pdf/westernDigital/WD100x/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf)
 
 ## Board wiring and task file
 
@@ -55,7 +55,7 @@ selected track and decrement the count. Zero represents 256 sectors.
 Format accepts 17 IDs for a 512-byte track or 32 IDs for a 256-byte
 track and applies the supplied good/bad block marks. `HDFMTN` uses both
 layouts during certification.
-[WD1002-05 DMA read and interrupt selection](https://bitsavers.org/pdf/westernDigital/WD100x/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=28)
+[WD1002-05 DMA read and interrupt selection](https://bitsavers.trailing-edge.com/pdf/westernDigital/WD100x/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=28)
 
 Diagnostics use a fixed one-second interval from the manual's
 one-to-two-second range. Seek uses the programmed step rate. Sector I/O
@@ -74,10 +74,10 @@ uncorrected payload in the buffer. The bad ID mark from Format Track
 raises Bad Block Detect (`$80`). A normal write or format regenerates
 the sector's check bytes.
 The controller accepts the odd sector command encodings used by
-Kaypro's `HDLOC`. [WD1002 error register](https://www.bitsavers.org/pdf/westernDigital/WD100x/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=22) · [WD1014 check bytes and burst correction](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=37) · [Read Long](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=38)
+Kaypro's `HDLOC`. [WD1002 error register](https://bitsavers.trailing-edge.com/pdf/westernDigital/WD100x/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=22) · [WD1014 check bytes and burst correction](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=37) · [Read Long](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=38)
 
 The model uses a fixed sector I/O interval and applies ECC correction
-to the mounted sector data. Physical retries, interleave timing,
+in the controller's read buffer. Physical retries, interleave timing,
 magnetic encoding, and DMA transfers remain outside this model.
 [Guest diagnostic results](diagnostics.md#diagnostic-results)
 
@@ -88,18 +88,15 @@ layout uses 306 cylinders, four heads, and 17 sectors of 512 bytes each.
 Payloads are in cylinder, head, then ascending sector-ID order, all
 starting at zero. The CLI opens the source read-only. Sector writes and
 format changes affect the mounted copy.
-[Kaypro 10 drive geometry and system cylinders](https://www.bitsavers.org/pdf/kaypro/Kaypro_10_Users_Guide_1983.pdf#page=51) · [ST-212 sector geometry](https://community.element14.com/members-area/personalblogs/b/blog/posts/kaypro-10-with-mfm-hard-drive-reader-emulator?pifragment-7298=2)
+[Kaypro 10 drive geometry and system cylinders](https://bitsavers.trailing-edge.com/pdf/kaypro/Kaypro_10_Users_Guide_1983.pdf#page=51) · [ST-212 sector geometry](https://community.element14.com/members-area/personalblogs/b/blog/posts/kaypro-10-with-mfm-hard-drive-reader-emulator?pifragment-7298=2)
 
 Use `--save-hard-disk NEWFILE` or the GUI's Winchester **Save as…** to
 export the mounted copy. Both use the same writer, which syncs the
-complete image before publishing it to a new filename. In a headless test, a
-2 MiB process file-size limit caused export to fail without publishing
-the destination. Retrying at the same path without the limit produced a
-complete image that matched the source byte for byte. A disk with
-only 512-byte tracks and default metadata exports as the original
+complete image before publishing it to a new filename. A disk with only
+512-byte tracks and default metadata exports as the original
 10,653,696-byte raw image. With bad ID marks or explicit ECC bytes, the
 same geometry uses this version 1 layout. Use `--hard-disk` to remount
-either layout.
+either layout. [Export verification](verification.md#desktop-results)
 
 | Field | Size | Contents |
 | --- | ---: | --- |
@@ -125,11 +122,12 @@ controller initialization and sector transfers. Run with the floppy
 drive empty so the monitor takes the Winchester boot path. Compare
 the Winchester rows and data-port counters when reproducing the trace
 with later device implementations.
+[Example setup](README.md#running-the-examples)
 
 ```sh
 scratch=$(mktemp -d)
 dd if=/dev/zero of="$scratch/blank.hd" bs=512 count=20808
-cargo run --release --locked -- \
+target/release/kayproemu \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31 \
   --hard-disk "$scratch/blank.hd" --t-states 23115000 > "$scratch/boot.csv"
