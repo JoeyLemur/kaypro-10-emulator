@@ -52,8 +52,9 @@ Return to select it. Press Escape or click outside the menu to close it.
   the new medium. **New blank image…** creates and mounts an empty 400 KiB
   data disk. **Save as…** writes a new image and keeps it mounted for this
   session. Use `.img`, `.raw`, or `.dsk` for a raw Kaypro disk with normal
-  sector marks. Use `.imd` for ImageDisk and TeleDisk sources or to retain
-  deleted sector marks. ImageDisk preserves each track's density, sector
+  sector marks and ascending sector IDs. Use `.imd` for ImageDisk and
+  TeleDisk sources or to retain deleted sector marks and custom interleave.
+  ImageDisk preserves each track's density, sector
   order, IDs, sizes, and data marks. A filename without an extension gets
   the suggested format's extension. [Floppy image formats](floppy-81-180.md)
 - **Winchester** contains **Select image…** for a raw 10 MiB Kaypro hard
@@ -81,7 +82,11 @@ again with `--gui` restores the selections and boots automatically when both
 ROMs are available. If a saved file has moved, the GUI reports the missing
 media and lets you select a replacement. `--boot-rom`, `--character-rom`, and
 `--hard-disk` override saved paths for a single launch. Floppy selections are
-per session. [SDL preference path](https://wiki.libsdl.org/SDL3/SDL_GetPrefPath)
+per session. If the settings directory or file is unwritable, selections
+still apply to the running session and the GUI reports the persistence
+failure. A successful Winchester Save As keeps its exported image and
+adopts that copy even if saving the preference fails.
+[SDL preference path](https://wiki.libsdl.org/SDL3/SDL_GetPrefPath)
 
 Guest writes modify the disk copies in memory. Save to a new filename to
 keep the source image intact. Ejecting a modified floppy offers **Save As
@@ -94,9 +99,17 @@ save panel. Canceling a panel or encountering a save error leaves the
 session open and the mounted disks available. [SDL3 native save dialog](https://wiki.libsdl.org/SDL3/SDL_ShowSaveFileDialog)
 
 Launching the GUI with `--save-hard-disk NEWFILE` requests an automatic
-Winchester export on quit. If the export fails, the window stays open and you
-can save to a different path through the GUI. The command-line export leaves
-the remembered image path as selected in the window.
+Winchester export on quit. If the export fails, choose **Save As and Quit**
+for a different filename, keep the export pending for the next quit, or
+disable it for this session. The automatic export leaves the remembered
+image path as selected in the window.
+
+On SDL render-device reset the frontend rebuilds the display and label
+textures. If the renderer fails, the frontend tries a software renderer
+with the same emulated session. If that also fails, the machine pauses
+and the window offers the usual save-and-quit flow, including any requested
+automatic Winchester export. If you cancel, close the window again to
+reopen the save-and-quit flow. [SDL render events](https://wiki.libsdl.org/SDL3/SDL_EventType)
 
 ## Capture printer output
 
@@ -161,6 +174,14 @@ On normal window close, `--save-hard-disk` exports the mounted copy
 to a new file. The original image is opened read-only.
 
 ## macOS verification
+
+In the renderer recovery check, both monitor ROMs booted CP/M and wrote a
+file to a scratch Winchester. An instrumented native build injected a
+frame-rendering error under `81-302.u42` and resumed on the software
+renderer. Under `81-478.u42`, it also failed the software renderer and
+entered the paused save-and-quit flow. Both automatic exports cold-booted
+to `A0>`, and `TYPE RENDTEST.TXT` returned the original text from each
+saved copy. The source images matched their originals.
 
 The compact layout was checked at 1040×700 and 668×480 window points on
 a Retina display. The smoke test used SDL events and automated dialog

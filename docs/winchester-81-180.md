@@ -46,7 +46,9 @@ mounted disk and committed guest writes. [WD1002 diagnostic codes](https://www.t
 Reads raise DRQ when the entire buffer is ready. Two Z80 `INIR`
 instructions drain a 512-byte sector. Writes and formats raise DRQ
 before accepting a full buffer and assert BUSY while applying the
-operation. Multiple-sector commands advance the sector ID within the
+operation. Write Sector and Write Long accept the full buffer before
+reporting a missing or marked ID, including during a multiple-sector
+write. Multiple-sector commands advance the sector ID within the
 selected track and decrement the count. Zero represents 256 sectors.
 Format accepts 17 IDs for a 512-byte track or 32 IDs for a 256-byte
 track and applies the supplied good/bad block marks. `HDFMTN` uses both
@@ -83,7 +85,12 @@ starting at zero. The CLI opens the source read-only. Sector writes and
 format changes affect the mounted copy.
 [Kaypro 10 drive geometry and system cylinders](https://www.bitsavers.org/pdf/kaypro/Kaypro_10_Users_Guide_1983.pdf#page=51) · [ST-212 sector geometry](https://community.element14.com/members-area/personalblogs/b/blog/posts/kaypro-10-with-mfm-hard-drive-reader-emulator?pifragment-7298=2)
 
-Use `--save-hard-disk NEWFILE` to export the mounted copy. A disk with
+Use `--save-hard-disk NEWFILE` to export the mounted copy. The emulator
+publishes the destination only after the complete image is written and
+synced. An existing destination is left intact. In a headless test, a
+2 MiB process file-size limit caused export to fail without publishing
+the destination. Retrying at the same path without the limit produced a
+complete image that matched the source byte for byte. A disk with
 only 512-byte tracks and default metadata exports as the original
 10,653,696-byte raw image. With bad ID marks or explicit ECC bytes, the
 same geometry uses this version 1 layout. Use `--hard-disk` to remount

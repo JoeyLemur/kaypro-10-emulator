@@ -71,6 +71,11 @@ impl<'a> Text<'a> {
         })
     }
 
+    /// Recreate label textures on demand after SDL resets the render device.
+    pub(super) fn clear_textures(&mut self) {
+        self.labels.clear();
+    }
+
     fn face(&self, medium: bool) -> &Font {
         if medium { &self.medium } else { &self.regular }
     }

@@ -6,7 +6,6 @@ mod image_files;
 
 use std::env;
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -303,11 +302,7 @@ fn save_hard_disk(path: Option<&Path>, disk: Option<&WinchesterDisk>) -> io::Res
         let disk = disk.ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "No Winchester image to export")
         })?;
-        File::create_new(path)
-            .and_then(|file| disk.write_image(file))
-            .map_err(|error| {
-                io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-            })?;
+        image_files::write_new_image(path, |file| disk.write_image(file))?;
     }
     Ok(())
 }
@@ -679,6 +674,32 @@ mod tests {
     use super::*;
     use kayproemu::floppy::IMAGE_BYTES;
     use kayproemu::rom::ROM_SIZE;
+
+    #[test]
+    fn winchester_export_publishes_only_complete_new_images() {
+        let directory = tempfile::tempdir().unwrap();
+        let failed = directory.path().join("failed.img");
+        let error = image_files::write_new_image(&failed, |file| {
+            file.write_all(&[0x42; 1024])?;
+            Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "simulated disk full",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+        assert!(!failed.exists());
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+
+        let output = directory.path().join("disk.img");
+        let disk =
+            WinchesterDisk::from_bytes(vec![0x4d; kayproemu::winchester::IMAGE_BYTES]).unwrap();
+        save_hard_disk(Some(&output), Some(&disk)).unwrap();
+        let original = std::fs::read(&output).unwrap();
+        assert_eq!(original, disk.as_bytes());
+        assert!(save_hard_disk(Some(&output), Some(&disk)).is_err());
+        assert_eq!(std::fs::read(output).unwrap(), original);
+    }
 
     #[test]
     fn creates_blank_media_without_roms_and_preserves_existing_files() {

@@ -157,12 +157,12 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    /// Save the protocol choice before switching the live modem endpoint.
+    /// Switch the live endpoint even if the protocol choice cannot be saved.
     fn select_modem_mode(&mut self, mode: ModemMode) -> io::Result<()> {
         if self.modem.mode() == mode {
             return Ok(());
         }
-        self.preferences.update(|saved| saved.modem = mode)?;
+        self.preferences.update(|saved| saved.modem = mode);
         if self.modem.mode().is_off()
             && !mode.is_off()
             && let Some(machine) = &mut self.machine
@@ -236,13 +236,7 @@ impl<'a> Session<'a> {
         let path = std::path::absolute(path)?;
         self.export_winchester(&path)?;
         self.preferences
-            .update(|saved| saved.winchester = Some(path.clone()))
-            .map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("Winchester saved to {}. {error}", path.display()),
-                )
-            })?;
+            .update(|saved| saved.winchester = Some(path.clone()));
         self.winchester_path = Some(path);
         if let Some(machine) = &mut self.machine {
             machine.mark_hard_disk_saved();
@@ -290,13 +284,13 @@ impl<'a> Session<'a> {
             FileChoice::Monitor => {
                 let rom = MonitorRom::load(&path)?;
                 self.preferences
-                    .update(|saved| saved.boot_rom = Some(path.clone()))?;
+                    .update(|saved| saved.boot_rom = Some(path.clone()));
                 self.monitor = Some((path, rom));
             }
             FileChoice::Character => {
                 let rom = load_character_rom(&path)?;
                 self.preferences
-                    .update(|saved| saved.character_rom = Some(path.clone()))?;
+                    .update(|saved| saved.character_rom = Some(path.clone()));
                 self.character = Some((path, rom));
             }
             _ => unreachable!("ROM selection uses a firmware picker"),
@@ -310,7 +304,7 @@ impl<'a> Session<'a> {
         let path = std::path::absolute(path)?;
         let disk = WinchesterDisk::load(&path)?;
         self.preferences
-            .update(|saved| saved.winchester = Some(path.clone()))?;
+            .update(|saved| saved.winchester = Some(path.clone()));
         self.winchester_path = Some(path);
         self.pending_disk = Some(disk);
         Ok(())
@@ -442,6 +436,7 @@ pub(super) enum PickerStatus {
     Active(Picker),
     Finished,
     Quit,
+    QuitAfterWinchesterSave,
 }
 
 impl Picker {
@@ -522,7 +517,9 @@ impl Picker {
             }
         };
         if let Some(path) = selected {
-            match self.apply(session, window, path) {
+            let result = self.apply(session, window, path);
+            report_preference_warnings(session, window);
+            match result {
                 Ok(status) => return status,
                 Err(error) => report_error(window, error),
             }
@@ -564,7 +561,7 @@ impl Picker {
             FileChoice::SaveWinchester { quit } => {
                 session.save_winchester_as(path)?;
                 if quit {
-                    return Ok(PickerStatus::Quit);
+                    return Ok(PickerStatus::QuitAfterWinchesterSave);
                 }
             }
             FileChoice::SaveFloppy { after, .. } => {
@@ -796,6 +793,45 @@ pub(super) enum QuitAction {
     Close,
 }
 
+pub(super) enum ExportRecovery {
+    RetryLater,
+    Save(Picker),
+    Disable,
+}
+
+/// Offer a new filename or an explicit way to clear the automatic export.
+pub(super) fn retry_winchester_export(window: &Window, error: io::Error) -> ExportRecovery {
+    const RETRY_LATER: ButtonData<'static> = ButtonData {
+        text: "Retry on next quit",
+        ..CANCEL
+    };
+    const DISABLE: ButtonData<'static> = ButtonData {
+        text: "Disable automatic export",
+        ..DISCARD_AND_QUIT
+    };
+    let message = format!(
+        "{error}\n\nChoose a new filename, retry on the next quit, or return to the session without automatic export."
+    );
+    let result = prompt(
+        window,
+        "Could not export Winchester",
+        &message,
+        &[RETRY_LATER, DISABLE, SAVE_AND_QUIT],
+    )
+    .and_then(|choice| match choice {
+        Some(id) if id == SAVE_AND_QUIT.button_id => {
+            Picker::open(window, FileChoice::SaveWinchester { quit: true })
+                .map(ExportRecovery::Save)
+        }
+        Some(id) if id == DISABLE.button_id => Ok(ExportRecovery::Disable),
+        _ => Ok(ExportRecovery::RetryLater),
+    });
+    result.unwrap_or_else(|dialog_error| {
+        report_error(window, io::Error::other(format!("{error}\n{dialog_error}")));
+        ExportRecovery::RetryLater
+    })
+}
+
 /// Resolve unsaved media before closing. A requested automatic Winchester
 /// export runs after the user accepts quitting or completes the save panels.
 pub(super) fn request_quit(
@@ -905,6 +941,7 @@ impl Action {
             }),
             Self::Eject => replace_floppy(session, window, None),
         };
+        report_preference_warnings(session, window);
         match result {
             Ok(picker) => picker,
             Err(error) => {
@@ -925,6 +962,25 @@ pub(super) fn report_error(window: &Window, error: io::Error) {
     .is_err()
     {
         eprintln!("{error}");
+    }
+}
+
+/// A failed settings write does not undo the action or interrupt a quit flow.
+fn report_preference_warnings(session: &mut Session<'_>, window: &Window) {
+    let warnings = session.preferences.take_warnings();
+    if warnings.is_empty() {
+        return;
+    }
+    let message = warnings.join("\n\n");
+    if show_simple_message_box(
+        MessageBoxFlag::WARNING,
+        "Kaypro 10 settings",
+        &message,
+        window,
+    )
+    .is_err()
+    {
+        eprintln!("{message}");
     }
 }
 
@@ -952,6 +1008,60 @@ mod tests {
     use kayproemu::floppy::IMAGE_BYTES;
     use kayproemu::rom::UNIVERSAL_ROM_SIZE;
     use kayproemu::winchester::IMAGE_BYTES as WINCHESTER_BYTES;
+
+    #[test]
+    fn failed_preferences_write_keeps_live_selections_and_saved_copy() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let settings = root.join("missing").join("settings.json");
+        let boot = root.join("boot.u42");
+        let character = root.join("character.u31");
+        let disk = root.join("original.hd");
+        let copy = root.join("copy.hd");
+        std::fs::write(&boot, [0; ROM_SIZE]).unwrap();
+        std::fs::write(&character, [0x42; ROM_SIZE]).unwrap();
+        std::fs::write(&disk, vec![0x11; WINCHESTER_BYTES]).unwrap();
+        let mut notices = Vec::new();
+        let options = Options::parse(["--gui".into()].into_iter()).unwrap();
+        let preferences = Preferences::load(settings.clone(), &mut notices);
+        let mut session = Session::new(&options, preferences, &mut notices).unwrap();
+        session
+            .select_rom(FileChoice::Monitor, boot.clone())
+            .unwrap();
+        session
+            .select_rom(FileChoice::Character, character.clone())
+            .unwrap();
+        session.select_winchester(disk).unwrap();
+        session.select_modem_mode(ModemMode::Telnet).unwrap();
+        session.reset();
+        assert!(session.modem.mode() == ModemMode::Telnet);
+        assert!(session.machine.is_some());
+        assert_eq!(
+            session.preferences.selections.boot_rom.as_ref(),
+            Some(&boot)
+        );
+        assert_eq!(
+            session.preferences.selections.character_rom.as_ref(),
+            Some(&character)
+        );
+        session.save_winchester_as(copy.clone()).unwrap();
+        assert_eq!(session.winchester_path.as_ref(), Some(&copy));
+        assert_eq!(
+            session.preferences.selections.winchester.as_ref(),
+            Some(&copy)
+        );
+        assert!(session.pending_disk.is_none());
+        assert_eq!(std::fs::read(copy).unwrap(), vec![0x11; WINCHESTER_BYTES]);
+        let warnings = session.preferences.take_warnings();
+        assert_eq!(warnings.len(), 5);
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| warning.contains("active for this session"))
+        );
+        assert!(session.preferences.take_warnings().is_empty());
+        assert!(!settings.exists());
+    }
 
     #[test]
     fn captures_both_printers_and_leaves_modem_bytes_queued() {

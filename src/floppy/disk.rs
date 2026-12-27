@@ -324,18 +324,25 @@ impl FloppyDisk {
         self.changed = false;
     }
 
-    /// Test whether the raw layout can retain the disk's current sector marks.
+    /// Test whether the raw layout can retain the disk's current order and marks.
     #[must_use]
     pub fn can_write_raw(&self) -> bool {
         self.raw
-            && self.tracks.values().flat_map(Track::sectors).all(|sector| {
-                matches!(
-                    sector.data,
-                    SectorData::Available {
-                        deleted: false,
-                        bad_crc: false
-                    }
-                )
+            && self.tracks.iter().all(|(&(cylinder, head), track)| {
+                track.sectors().iter().enumerate().all(|(ordinal, sector)| {
+                    let expected = raw_id(cylinder, head, ordinal as u8);
+                    sector.id.cylinder == expected.cylinder
+                        && sector.id.head == expected.head
+                        && sector.id.number == expected.number
+                        && sector.id.size_code == expected.size_code
+                        && matches!(
+                            sector.data,
+                            SectorData::Available {
+                                deleted: false,
+                                bad_crc: false
+                            }
+                        )
+                })
             })
     }
 
@@ -434,6 +441,7 @@ impl FloppyDisk {
     pub(super) fn write_track(&mut self, cylinder: u8, head: u8, track: &TrackFormat) -> bool {
         let mut sectors = [const { None }; SECTORS as usize];
         let mut id = None;
+        let mut order = Vec::new();
         let mut offset = 3;
         let bytes = &track.bytes;
         while offset < bytes.len() {
@@ -465,6 +473,7 @@ impl FloppyDisk {
                     return false;
                 }
                 sectors[usize::from(ordinal)] = Some((start..end, bytes[offset] == 0xf8));
+                order.push(ordinal);
                 offset = end + 2;
             } else {
                 offset += 1;
@@ -473,8 +482,25 @@ impl FloppyDisk {
         if sectors.iter().any(Option::is_none) {
             return false;
         }
-        for (ordinal, (payload, deleted)) in sectors.into_iter().flatten().enumerate() {
-            self.write_sector(cylinder, head, ordinal, &bytes[payload], deleted);
+        // Raw tracks retain their numeric payload slots even when their IDs
+        // pass the head in a different order.
+        let track = self.tracks.get_mut(&(cylinder, head)).unwrap();
+        self.changed |= track
+            .sectors
+            .iter()
+            .map(|sector| sector.id.number)
+            .ne(order.iter().map(|ordinal| head * SECTORS + ordinal));
+        let mut positions = [0; SECTORS as usize];
+        for (position, &ordinal) in order.iter().enumerate() {
+            positions[usize::from(ordinal)] = position;
+        }
+        track
+            .sectors
+            .sort_by_key(|sector| positions[usize::from(sector.id.number - head * SECTORS)]);
+        *track = Track::new(Encoding::Mfm, std::mem::take(&mut track.sectors)).unwrap();
+        for (position, ordinal) in order.into_iter().enumerate() {
+            let (payload, deleted) = sectors[usize::from(ordinal)].take().unwrap();
+            self.write_sector(cylinder, head, position, &bytes[payload], deleted);
         }
         true
     }

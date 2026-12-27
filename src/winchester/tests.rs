@@ -118,11 +118,42 @@ fn multiple_write_commits_each_full_sector_and_stops_at_the_missing_id() {
     );
     // The next ID is not present on this track. Head one's sector zero stays intact.
     assert_eq!(controller.disk().unwrap().as_bytes()[17 * SECTOR_BYTES], 0);
+    assert_eq!(controller.status(), READY | STATUS_DRQ);
+    for _ in 0..SECTOR_BYTES {
+        controller.write_register(0, 0xb2, now);
+    }
     let now = advance_busy(&mut controller);
     assert_eq!(controller.read_register(7, now), READY | STATUS_ERROR);
     assert_eq!(controller.read_register(1, now), ERROR_ID_NOT_FOUND);
     assert_eq!(controller.read_register(2, now), 255);
     assert_eq!(controller.read_register(3, now), 17);
+}
+
+#[test]
+fn invalid_sector_write_requests_all_data_before_reporting_error() {
+    for (command, length) in [(0x30, SECTOR_BYTES), (0x32, SECTOR_BYTES + ECC_BYTES)] {
+        let mut controller = controller(vec![0x4d; IMAGE_BYTES]);
+        let now = DIAGNOSTIC_EDGES;
+        controller.write_register(4, 0xff, now);
+        controller.write_register(5, 3, now); // Cylinder 1023 is outside the drive.
+        controller.write_register(7, command, now);
+        assert_eq!(controller.status(), READY | STATUS_DRQ);
+        for _ in 0..length {
+            controller.write_register(0, 0xa3, now);
+        }
+        let now = advance_busy(&mut controller);
+        assert_eq!(controller.read_register(7, now), READY | STATUS_ERROR);
+        assert_eq!(controller.read_register(1, now), ERROR_ID_NOT_FOUND);
+        assert_eq!(controller.cylinder, 0);
+        assert!(
+            controller
+                .disk()
+                .unwrap()
+                .as_bytes()
+                .iter()
+                .all(|&byte| byte == 0x4d)
+        );
+    }
 }
 
 #[test]

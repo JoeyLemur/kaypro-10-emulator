@@ -64,6 +64,7 @@ pub(super) struct Channel {
     underrun: bool,
     modem: u8,
     external_latch: Option<u8>,
+    external_interrupt: bool,
 }
 
 impl Channel {
@@ -86,6 +87,7 @@ impl Channel {
             underrun: true,
             modem: modem_bits(cts, dcd),
             external_latch: None,
+            external_interrupt: false,
         }
     }
 
@@ -103,6 +105,7 @@ impl Channel {
         self.first_rx = true;
         self.underrun = true;
         self.external_latch = None;
+        self.external_interrupt = false;
     }
 
     pub(super) fn queue(&mut self, data: u8) {
@@ -121,6 +124,7 @@ impl Channel {
         let modem = modem_bits(cts, dcd);
         if self.modem != modem && self.external_latch.is_none() {
             self.external_latch = Some(modem);
+            self.external_interrupt = self.wr[1] & 1 != 0;
         }
         self.modem = modem;
     }
@@ -168,10 +172,15 @@ impl Channel {
     }
 
     pub(super) fn read_data(&mut self) -> u8 {
-        let Some(byte) = self.fifo.pop_front() else {
+        let Some(&byte) = self.fifo.front() else {
             return 0;
         };
-        self.errors |= byte.errors & (PARITY_ERROR | RX_OVERRUN);
+        // First-character mode locks a special-condition character until Error Reset.
+        let special = (self.errors | byte.errors) & (RX_OVERRUN | FRAMING_ERROR);
+        if (self.wr[1] >> 3) & 3 != 1 || special == 0 {
+            self.fifo.pop_front();
+            self.errors |= byte.errors & (PARITY_ERROR | RX_OVERRUN);
+        }
         byte.data
     }
 
@@ -194,7 +203,14 @@ impl Channel {
         }
         self.pointer = usize::from(value & 7);
         match (value >> 3) & 7 {
-            2 => self.external_latch = None,
+            2 => {
+                // A change hidden by the latch becomes a new status event on reset.
+                let changed = self
+                    .external_latch
+                    .is_some_and(|latched| latched != self.modem);
+                self.external_latch = changed.then_some(self.modem);
+                self.external_interrupt = changed && self.wr[1] & 1 != 0;
+            }
             3 => self.reset(),
             4 => self.first_rx = true,
             5 => self.tx_interrupt = false,
@@ -223,7 +239,7 @@ impl Channel {
         [
             receive,
             (self.wr[1] & 2 != 0 && self.tx_interrupt).then_some(false),
-            (self.wr[1] & 1 != 0 && self.external_latch.is_some()).then_some(false),
+            (self.wr[1] & 1 != 0 && self.external_interrupt).then_some(false),
         ]
     }
 

@@ -188,6 +188,15 @@ impl VirtualModem {
         {
             self.send(byte, now);
         }
+        // Completed TX frames may already be queued after a delayed host pump.
+        // Consume them before deciding that a held CR was a bare CR. Under
+        // backpressure, defer the decision until the remaining TX can drain.
+        if self.can_send()
+            && let Link::Connected(call) = &mut self.link
+            && let Some(telnet) = &mut call.telnet
+        {
+            telnet.flush_due(now, telnet::cr_wait(self.baud), &mut call.outgoing);
+        }
         let carrier = self.profile.always_carrier || matches!(self.link, Link::Connected(_));
         self.set_pins(serial, self.can_send(), carrier);
         for _ in serial.pending_receive(PORT)..SERIAL_WINDOW {
@@ -205,7 +214,8 @@ impl VirtualModem {
 
     fn can_send(&self) -> bool {
         self.replies.len() < SOCKET_BUFFER - COMMAND_LIMIT
-            && !matches!(&self.link, Link::Connected(call) if call.online && call.outgoing.len() >= SOCKET_BUFFER - 8)
+            // A single byte can release three held escape bytes and a pending CR.
+            && !matches!(&self.link, Link::Connected(call) if call.online && call.outgoing.len() >= SOCKET_BUFFER - 16)
     }
 
     fn receive(&mut self) -> Option<u8> {
@@ -554,20 +564,20 @@ impl Call {
             self.escapes += 1;
         } else {
             self.flush_escapes(profile.escape_character);
-            self.data_byte(byte);
+            self.data_byte(byte, now);
         }
         self.last_send = now;
     }
 
     fn flush_escapes(&mut self, escape: u8) {
         for _ in 0..std::mem::take(&mut self.escapes) {
-            self.data_byte(escape);
+            self.data_byte(escape, self.last_send);
         }
     }
 
-    fn data_byte(&mut self, byte: u8) {
-        if let Some(telnet) = &self.telnet {
-            telnet.send(byte, &mut self.outgoing);
+    fn data_byte(&mut self, byte: u8, now: Instant) {
+        if let Some(telnet) = &mut self.telnet {
+            telnet.send(byte, now, &mut self.outgoing);
         } else {
             self.outgoing.push_back(byte);
         }
@@ -590,7 +600,8 @@ impl Call {
         let mut count = buffer.len().min(SOCKET_BUFFER - self.incoming.len());
         if self.telnet.is_some() {
             // Leave room for option replies even when TCP is backed up.
-            count = count.min((SOCKET_BUFFER - self.outgoing.len()) / 3);
+            // A binary-mode negotiation may also flush a held CR.
+            count = count.min((SOCKET_BUFFER.saturating_sub(self.outgoing.len() + 2)) / 3);
         }
         if count == 0 {
             return Ok(true);

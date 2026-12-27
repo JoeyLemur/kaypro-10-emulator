@@ -21,6 +21,8 @@ Replace `bbs.example:2323` with the BBS host and port. The default port is
 `[::1]:2323` work. `CONNECT` marks the switch to data mode. **Raw TCP**
 passes data bytes directly. **Telnet** handles binary, echo, and suppress
 go-ahead negotiation, along with Telnet command and newline framing.
+In NVT mode, outbound CRLF stays together and a bare CR is sent as CR NUL
+after a short wait based on the programmed serial rate.
 [Telnet protocol](https://datatracker.ietf.org/doc/html/rfc854) · [Binary transmission](https://www.rfc-editor.org/info/rfc856/)
 
 To return to command mode, pause sending for one second, type `+++` without

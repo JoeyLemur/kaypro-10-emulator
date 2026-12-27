@@ -131,3 +131,65 @@ fn higher_priority_sio_can_interrupt_before_lower_priority_reti() {
     serial.reti();
     assert!(!serial.irq());
 }
+
+#[test]
+fn external_status_interrupt_requires_an_enabled_unlatched_edge() {
+    let mut serial = SerialPorts::new();
+    let control = 0x06;
+    serial.set_modem_inputs(SerialPort::Modem, true, true);
+    assert_eq!(serial.status(SerialPort::Modem) & 0x28, 0x28);
+    write_register(&mut serial, control, 1, 1);
+    assert!(!serial.irq());
+    // The status latch masks further changes until Reset External/Status.
+    serial.set_modem_inputs(SerialPort::Modem, false, true);
+    assert!(!serial.irq());
+    assert_eq!(serial.status(SerialPort::Modem) & 0x28, 0x28);
+    serial.write(control, 0x10);
+    assert_eq!(serial.status(SerialPort::Modem) & 0x28, 0x08);
+    assert!(serial.irq()); // Reset exposes the change hidden by the old latch.
+    serial.write(control, 0x10);
+    assert!(!serial.irq());
+    serial.set_modem_inputs(SerialPort::Modem, true, true);
+    assert!(serial.irq());
+    write_register(&mut serial, control, 1, 0);
+    assert!(!serial.irq());
+    write_register(&mut serial, control, 1, 1);
+    assert!(serial.irq());
+    serial.write(control, 0x10);
+    assert!(!serial.irq());
+    serial.reset();
+    write_register(&mut serial, control, 1, 1);
+    assert!(!serial.irq());
+}
+
+#[test]
+fn first_character_mode_locks_special_character_until_error_reset() {
+    let mut serial = SerialPorts::new();
+    configure_keyboard(&mut serial);
+    write_register(&mut serial, KEYBOARD_CONTROL, 2, 0x40);
+    write_register(&mut serial, KEYBOARD_CONTROL, 1, 0x0c);
+    for byte in [0x11, 0x22, 0x33, 0x44] {
+        serial.queue_receive(SerialPort::Keyboard, byte);
+    }
+    for index in 0..=4 {
+        serial.tick(index * KEYBOARD_FRAME_EDGES);
+    }
+    assert_eq!(serial.acknowledge(), 0x44);
+    assert_eq!(serial.read(KEYBOARD_DATA), 0x11);
+    serial.reti();
+    assert_eq!(serial.read(KEYBOARD_DATA), 0x22);
+    assert_eq!(serial.acknowledge(), 0x46);
+    assert_eq!(serial.read(KEYBOARD_DATA), 0x44);
+    assert_eq!(serial.read(KEYBOARD_DATA), 0x44);
+    serial.write(KEYBOARD_CONTROL, 1);
+    assert_eq!(serial.read(KEYBOARD_CONTROL) & 0x20, 0x20);
+    serial.queue_receive(SerialPort::Keyboard, 0x55);
+    serial.tick(4 * KEYBOARD_FRAME_EDGES);
+    serial.tick(5 * KEYBOARD_FRAME_EDGES);
+    serial.write(KEYBOARD_CONTROL, 0x30);
+    assert_eq!(serial.read(KEYBOARD_DATA), 0x44);
+    assert_eq!(serial.read(KEYBOARD_DATA), 0x55);
+    assert_eq!(serial.status(SerialPort::Keyboard) & 1, 0);
+    serial.reti();
+    assert!(!serial.irq());
+}

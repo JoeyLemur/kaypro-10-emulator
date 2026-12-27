@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::{self, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
@@ -22,7 +22,8 @@ pub(super) struct Selections {
 
 pub(super) struct Preferences {
     pub(super) selections: Selections,
-    path: PathBuf,
+    path: Option<PathBuf>,
+    warnings: Vec<String>,
 }
 
 impl Preferences {
@@ -38,33 +39,69 @@ impl Preferences {
             notices.push(format!("Could not read {}: {error}", path.display()));
             Selections::default()
         });
-        Self { selections, path }
+        Self {
+            selections,
+            path: Some(path),
+            warnings: Vec::new(),
+        }
     }
 
-    /// Atomically replace the settings file before adopting a new selection.
-    pub(super) fn update(&mut self, change: impl FnOnce(&mut Selections)) -> io::Result<()> {
-        let mut selections = self.selections.clone();
-        change(&mut selections);
-        self.write(&selections).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("Could not save {}: {error}", self.path.display()),
-            )
-        })?;
-        self.selections = selections;
-        Ok(())
+    /// Start with session-only settings when SDL cannot open a preference directory.
+    pub(super) fn without_storage(
+        error: impl std::fmt::Display,
+        notices: &mut Vec<String>,
+    ) -> Self {
+        notices.push(format!(
+            "Settings are available for this session only. Could not open the settings directory: {error}"
+        ));
+        Self {
+            selections: Selections::default(),
+            path: None,
+            warnings: Vec::new(),
+        }
     }
 
-    fn write(&self, selections: &Selections) -> io::Result<()> {
-        let directory = self
-            .path
+    /// Keep the live selection even if the atomic settings write fails.
+    pub(super) fn update(&mut self, change: impl FnOnce(&mut Selections)) {
+        change(&mut self.selections);
+        if let Some(path) = &self.path
+            && let Err(error) = self.write(path)
+        {
+            self.warnings.push(format!(
+                "Selection is active for this session. Could not save {}: {error}",
+                path.display()
+            ));
+        }
+    }
+
+    pub(super) fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
+    }
+
+    fn write(&self, path: &Path) -> io::Result<()> {
+        let directory = path
             .parent()
             .expect("settings file in preference directory");
         let mut temporary = NamedTempFile::new_in(directory)?;
-        serde_json::to_writer_pretty(&mut temporary, selections)?;
+        serde_json::to_writer_pretty(&mut temporary, &self.selections)?;
         temporary.write_all(b"\n")?;
         temporary.as_file().sync_all()?;
-        temporary.persist(&self.path)?;
+        temporary.persist(path)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_settings_directory_allows_session_selections() {
+        let mut notices = Vec::new();
+        let mut preferences = Preferences::without_storage("permission denied", &mut notices);
+        assert!(notices[0].contains("permission denied"));
+        preferences.update(|saved| saved.modem = ModemMode::Telnet);
+        assert!(preferences.selections.modem == ModemMode::Telnet);
+        assert!(preferences.take_warnings().is_empty());
     }
 }

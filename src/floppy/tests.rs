@@ -251,6 +251,46 @@ fn formats_a_canonical_track_and_reads_it_back_until_index() {
 }
 
 #[test]
+fn formatted_interleave_survives_imd_export_and_remount() {
+    let mut fdc = controller();
+    fdc.insert_disk(FloppyDisk::from_bytes(vec![0; IMAGE_BYTES]).unwrap());
+    let order = [0, 5, 1, 6, 2, 7, 3, 8, 4, 9];
+    let mut format = vec![0x4e; 128];
+    for ordinal in order {
+        format.extend([0; 12]);
+        format.extend([0xf5, 0xf5, 0xf5, 0xfe, 0, 0, ordinal, 2, 0xf7]);
+        format.extend([0x4e; 22]);
+        format.extend([0; 12]);
+        format.extend([0xf5, 0xf5, 0xf5, 0xfb]);
+        format.extend([0; SECTOR_BYTES]);
+        format.push(0xf7);
+        format.extend([0x4e; 32]);
+    }
+    format.resize(TRACK_BYTES - usize::from(SECTORS) * 2, 0x4e);
+    fdc.write_register(0, 0xf0);
+    for byte in format {
+        clock_until(&mut fdc, REVOLUTION, Wd1793::drq);
+        fdc.write_register(3, byte);
+    }
+    clock_until(&mut fdc, 2 * BYTE_CLOCKS, Wd1793::intrq);
+    let disk = fdc.disk().unwrap();
+    assert!(disk.has_changes());
+    assert!(!disk.can_write_raw());
+    assert!(disk.write_raw(std::io::sink()).is_err());
+    let mut image = Vec::new();
+    disk.write_imd(&mut image).unwrap();
+    let remounted = FloppyDisk::from_imd(&image).unwrap();
+    let actual: Vec<_> = remounted
+        .track(0, 0)
+        .unwrap()
+        .sectors()
+        .iter()
+        .map(|s| s.id.number)
+        .collect();
+    assert_eq!(actual, order);
+}
+
+#[test]
 fn multiple_read_advances_the_sector_register_and_reports_the_missing_record() {
     let mut fdc = controller();
     let mut raw = vec![0; IMAGE_BYTES];

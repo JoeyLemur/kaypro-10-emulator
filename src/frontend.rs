@@ -8,6 +8,7 @@ mod preferences;
 mod text;
 
 use std::io;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,7 @@ use kayproemu::video::Video;
 
 use crate::Options;
 use chrome::Chrome;
-use controls::{PickerStatus, QuitAction, Session};
+use controls::{ExportRecovery, Picker, PickerStatus, QuitAction, Session};
 use preferences::Preferences;
 use text::Text;
 
@@ -41,11 +42,11 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
     let sdl = sdl3::init().map_err(sdl_error)?;
     let video = sdl.video().map_err(sdl_error)?;
     let mut notices = Vec::new();
-    let path = sdl3::filesystem::get_pref_path("Kayproemu", "Kaypro 10")
-        .map_err(sdl_error)?
-        .join("settings.json");
-    let preferences = Preferences::load(path, &mut notices);
-    let mut session = Session::new(options, preferences, &mut notices)?;
+    let preferences = match sdl3::filesystem::get_pref_path("Kayproemu", "Kaypro 10") {
+        Ok(directory) => Preferences::load(directory.join("settings.json"), &mut notices),
+        Err(error) => Preferences::without_storage(error, &mut notices),
+    };
+    let session = Session::new(options, preferences, &mut notices)?;
     let mut window = video
         .window("Kaypro 10", 1040, 700)
         .position_centered()
@@ -56,23 +57,91 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
     window
         .set_minimum_size(chrome::MIN_WIDTH, 350)
         .map_err(sdl_error)?;
-    let mut canvas = create_renderer(window, None).map_err(sdl_error)?;
-    video.text_input().start(canvas.window());
-    let creator = canvas.texture_creator();
-    let mut labels = Text::new(&creator)?;
-    let mut texture = None;
+    let canvas = create_renderer(window.clone(), None).map_err(sdl_error)?;
+    video.text_input().start(&window);
     let mut events = sdl.event_pump().map_err(sdl_error)?;
-    let mut picker = None;
-    let mut auto_export = options.save_hard_disk.as_deref();
-    let mut chrome = Chrome::default();
+    let mut state = WindowState {
+        session,
+        picker: None,
+        auto_export: options.save_hard_disk.as_deref(),
+        chrome: Chrome::default(),
+    };
+    controls::report_startup_notices(&window, &notices);
+    let error = match run_frames(&window, &mut events, &mut state, Some(canvas), None) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+
+    // The old renderer and its textures are gone. Keep the window and machine
+    // so a replacement renderer can resume the same session.
+    let fallback_error = match create_renderer(window.clone(), Some(c"software"))
+        .map_err(sdl_error)
+        .and_then(|canvas| run_frames(&window, &mut events, &mut state, Some(canvas), None))
+    {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    let message = io::Error::other(format!(
+        "Display failed. The emulator is paused. You can save unsaved disk changes before quitting. If you cancel, close the window again to retry.\n\n{error}\nSoftware renderer: {fallback_error}"
+    ));
+    run_frames(&window, &mut events, &mut state, None, Some(message))
+}
+
+/// The emulated session and native dialogs outlive each SDL renderer.
+struct WindowState<'a> {
+    session: Session<'a>,
+    picker: Option<Picker>,
+    auto_export: Option<&'a Path>,
+    chrome: Chrome,
+}
+
+/// Run the window with a renderer, or service native save and quit dialogs
+/// while the machine is paused after display recovery fails.
+fn run_frames(
+    window: &Window,
+    events: &mut sdl3::EventPump,
+    state: &mut WindowState<'_>,
+    mut canvas: Option<Canvas<Window>>,
+    mut display_error: Option<io::Error>,
+) -> io::Result<()> {
+    let WindowState {
+        session,
+        picker,
+        auto_export,
+        chrome,
+    } = state;
+    let creator = canvas.as_ref().map(Canvas::<Window>::texture_creator);
+    let mut labels = creator.as_ref().map(Text::new).transpose()?;
+    let mut texture = None;
     let mut last_frame = Instant::now();
     let mut remainder = 0;
 
-    controls::report_startup_notices(canvas.window(), &notices);
-    'frames: loop {
-        let mut skip_clock = picker.is_some();
+    loop {
+        let mut skip_clock = picker.is_some() || canvas.is_none();
         let mut wants_quit = false;
+        let mut device_lost = false;
+        if picker.is_none()
+            && let Some(error) = display_error.take()
+        {
+            controls::report_error(window, error);
+            wants_quit = true;
+        }
         for event in events.poll_iter() {
+            match event {
+                Event::RenderDeviceReset { .. } => {
+                    texture = None;
+                    if let Some(labels) = &mut labels {
+                        labels.clear_textures();
+                    }
+                    continue;
+                }
+                Event::RenderDeviceLost { .. } if canvas.is_some() => {
+                    device_lost = true;
+                    skip_clock = true;
+                    continue;
+                }
+                _ => {}
+            }
             if picker.is_some() || wants_quit {
                 continue;
             }
@@ -81,9 +150,12 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
                 skip_clock = true;
                 continue;
             }
+            if canvas.is_none() || device_lost {
+                continue;
+            }
             match event {
                 Event::MouseMotion { x, y, .. } => {
-                    let (_, point) = chrome::pointer_position(canvas.window(), x, y);
+                    let (_, point) = chrome::pointer_position(window, x, y);
                     chrome.set_pointer(Some(point));
                 }
                 Event::Window {
@@ -100,17 +172,17 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
                     y,
                     ..
                 } => {
-                    let (width, point) = chrome::pointer_position(canvas.window(), x, y);
-                    if let Some(action) = chrome.click(width, point, &session) {
-                        picker = action.activate(&mut session, canvas.window());
+                    let (width, point) = chrome::pointer_position(window, x, y);
+                    if let Some(action) = chrome.click(width, point, session) {
+                        *picker = action.activate(session, window);
                         skip_clock = true;
                     }
                 }
                 Event::KeyDown {
                     keycode: Some(key), ..
                 } if chrome.menu_open() => {
-                    if let Some(action) = chrome.menu_key(key, &session) {
-                        picker = action.activate(&mut session, canvas.window());
+                    if let Some(action) = chrome.menu_key(key, session) {
+                        *picker = action.activate(session, window);
                         skip_clock = true;
                     }
                 }
@@ -124,29 +196,39 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         }
         let mut quit_approved = false;
         if wants_quit {
-            match controls::request_quit(&session, canvas.window(), auto_export.is_some()) {
+            match controls::request_quit(session, window, auto_export.is_some()) {
                 Ok(QuitAction::Close) => quit_approved = true,
                 Ok(QuitAction::Stay) => {}
-                Ok(QuitAction::Save(panel)) => picker = Some(panel),
-                Err(error) => controls::report_error(canvas.window(), error),
+                Ok(QuitAction::Save(panel)) => *picker = Some(panel),
+                Err(error) => controls::report_error(window, error),
             }
         }
         if let Some(panel) = picker.take() {
-            match panel.complete(&mut session, canvas.window()) {
-                PickerStatus::Active(panel) => picker = Some(panel),
+            match panel.complete(session, window) {
+                PickerStatus::Active(panel) => *picker = Some(panel),
                 PickerStatus::Finished => {}
                 PickerStatus::Quit => quit_approved = true,
+                PickerStatus::QuitAfterWinchesterSave => {
+                    *auto_export = None;
+                    quit_approved = true;
+                }
             }
         }
         if quit_approved {
-            let exported = auto_export
-                .take()
-                .map_or(Ok(()), |path| session.export_winchester(path))
-                .and_then(|()| session.stop_captures());
-            match exported {
-                Ok(()) => break 'frames,
-                Err(error) => controls::report_error(canvas.window(), error),
+            match export_on_quit(session, auto_export) {
+                Ok(()) => match session.stop_captures() {
+                    Ok(()) => return Ok(()),
+                    Err(error) => controls::report_error(window, error),
+                },
+                Err(error) => match controls::retry_winchester_export(window, error) {
+                    ExportRecovery::RetryLater => {}
+                    ExportRecovery::Save(panel) => *picker = Some(panel),
+                    ExportRecovery::Disable => *auto_export = None,
+                },
             }
+        }
+        if device_lost {
+            return Err(sdl_error("render device lost"));
         }
 
         let now = Instant::now();
@@ -159,18 +241,21 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         last_frame = now;
         remainder = nanoseconds % EDGE_NS;
         if !skip_clock && let Err(error) = session.advance(nanoseconds / EDGE_NS) {
-            controls::report_error(canvas.window(), error);
+            controls::report_error(window, error);
         }
 
-        draw(
-            &mut canvas,
-            &creator,
-            &mut texture,
-            &mut labels,
-            &session,
-            &chrome,
-        )?;
+        if let (Some(canvas), Some(creator), Some(labels)) = (&mut canvas, &creator, &mut labels) {
+            draw(canvas, creator, &mut texture, labels, session, chrome)?;
+        }
         thread::sleep(REFRESH_INTERVAL.saturating_sub(now.elapsed()));
+    }
+}
+
+/// A failed export stays pending until a retry or a successful Save As.
+fn export_on_quit(session: &Session<'_>, destination: &mut Option<&Path>) -> io::Result<()> {
+    if let Some(path) = *destination {
+        session.export_winchester(path)?;
+        *destination = None;
     }
     Ok(())
 }
@@ -384,6 +469,69 @@ fn sdl_error(error: impl std::fmt::Display) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_display_still_exports_unsaved_winchester_on_quit() {
+        use kayproemu::rom::{ROM_SIZE, RomImages};
+        use kayproemu::winchester::{IMAGE_BYTES, WinchesterDisk};
+
+        // Boot a small writer so the recovery path must export a dirty image.
+        let program = [
+            0x3e, 0xfd, 0xd3, 0x14, // Release Winchester reset and keep the ROM mapped.
+            0xdb, 0x87, 0xe6, 0x80, 0x20, 0xfa, // Wait for diagnostics.
+            0x3e, 0xa8, 0xd3, 0x86, // Select head zero, 512-byte sectors.
+            0x3e, 0x30, 0xd3, 0x87, // Write sector 0.
+            0x3e, 0x5a, 0x06, 0, // Send a sector of 5Ah in two 256-byte loops.
+            0xd3, 0x80, 0x10, 0xfc, 0x06, 0, 0xd3, 0x80, 0x10, 0xfc, 0x76, // HALT.
+        ];
+        let mut monitor = [0; ROM_SIZE];
+        monitor[..program.len()].copy_from_slice(&program);
+        let mut machine = Kaypro10::new(RomImages::new(monitor, [0; ROM_SIZE]));
+        machine.insert_hard_disk(WinchesterDisk::from_bytes(vec![0; IMAGE_BYTES]).unwrap());
+
+        let directory = tempfile::tempdir().unwrap();
+        let output_dir = directory.path().join("export");
+        let path = output_dir.join("recovered.hd");
+        let options = Options::parse(["--gui".into()].into_iter()).unwrap();
+        let mut notices = Vec::new();
+        let preferences = Preferences::load(directory.path().join("settings.json"), &mut notices);
+        let mut session = Session::new(&options, preferences, &mut notices).unwrap();
+        session.machine = Some(machine);
+        session.advance(8_050_000).unwrap();
+        assert!(session.winchester().unwrap().has_changes());
+        let clock = session.machine.as_ref().unwrap().elapsed_edges();
+        let mut state = WindowState {
+            session,
+            picker: None,
+            auto_export: Some(&path),
+            chrome: Chrome::default(),
+        };
+        assert!(export_on_quit(&state.session, &mut state.auto_export).is_err());
+        assert_eq!(state.auto_export, Some(path.as_path()));
+        assert!(!path.exists());
+        std::fs::create_dir(output_dir).unwrap();
+
+        // The dummy video driver runs the paused event loop without a desktop.
+        assert!(sdl3::hint::set_with_priority(
+            "SDL_VIDEO_DRIVER",
+            "dummy",
+            &sdl3::hint::Hint::Override,
+        ));
+        let sdl = sdl3::init().unwrap();
+        let video = sdl.video().unwrap();
+        let window = video.window("Kaypro test", 1, 1).hidden().build().unwrap();
+        let mut events = sdl.event_pump().unwrap();
+        sdl.event()
+            .unwrap()
+            .push_event(Event::Quit { timestamp: 0 })
+            .unwrap();
+        run_frames(&window, &mut events, &mut state, None, None).unwrap();
+
+        assert!(state.auto_export.is_none());
+        assert_eq!(state.session.machine.unwrap().elapsed_edges(), clock);
+        let exported = WinchesterDisk::load(&path).unwrap();
+        assert_eq!(&exported.as_bytes()[..512], &[0x5a; 512]);
+    }
 
     #[test]
     fn printable_keys_use_text_input_and_control_keys_use_keydown() {

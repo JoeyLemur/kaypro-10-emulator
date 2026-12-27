@@ -42,10 +42,12 @@ to access a data diskette after a Winchester boot.
 | Raw Kaypro MFM | Exactly 409,600 bytes. Store ten 512-byte sectors per head across 40 cylinders and two heads in cylinder, head, then ascending sector-ID order. Head 0 uses IDs 0–9 and head 1 uses IDs 10–19. The on-disk ID side byte is zero on both heads. |
 
 The GUI can save a floppy to a new raw or ImageDisk file. Raw output keeps
-the original raw layout and requires normal data marks on all sectors.
+the original raw layout and requires ascending sector IDs and normal data
+marks on every track.
 ImageDisk output keeps the emulated FM/MFM density, rotational sector order,
 mapped IDs, sizes, and unavailable, deleted, and bad-CRC flags. Use `.imd`
-when saving a mounted TeleDisk image. [Saving from the GUI](sdl3-frontend.md)
+when saving a mounted TeleDisk image or a raw disk formatted with custom
+interleave. [Saving from the GUI](sdl3-frontend.md)
 
 ImageDisk modes 2 and 5 use the drive's 250 kbps reference rate. Modes
 1 and 4 use the same byte timing, as for a 300 kbps capture of 250 kbps
@@ -78,8 +80,10 @@ The command model covers Type I positioning and verification, single and
 multiple Read/Write Sector, Read Address, Read Track, and Force
 Interrupt. Read Track streams the generated layout. Write Track decodes
 the MFM format tokens and commits a complete track on raw media if the
-result fits the raw Kaypro geometry. Sector writes and deleted-data
-marks live in the mounted copy in memory. The CLI
+result fits the raw Kaypro geometry. It retains the formatted sector ID
+order for subsequent reads while generating standard gaps. Sector writes,
+deleted-data marks, and changes in interleave update the mounted copy in
+memory. The CLI
 opens the input image read-only and discards changes on exit.
 
 ## Monitor boot verification

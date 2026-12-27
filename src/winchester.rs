@@ -461,9 +461,7 @@ impl Wd1002 {
     fn start_write(&mut self, now: u64, output: Output) {
         let length = self.task.sector_size().and_then(|size| match output {
             Output::Sector { long: true, .. } if !self.task.ecc_enabled() => Err(ERROR_ABORTED),
-            Output::Sector { long, .. } => self
-                .checked_sector(size)
-                .map(|_| size.bytes() + usize::from(long) * ECC_BYTES),
+            Output::Sector { long, .. } => Ok(size.bytes() + usize::from(long) * ECC_BYTES),
             Output::Format if self.task.count == size.sectors() => {
                 self.track_index().map(|_| size.bytes())
             }
@@ -511,7 +509,6 @@ impl Wd1002 {
     }
 
     fn commit_write(&mut self, now: u64, output: Output) {
-        self.cylinder = self.task.cylinder;
         let size = self
             .task
             .sector_size()
@@ -519,9 +516,14 @@ impl Wd1002 {
         let (payload, check_bytes) = self.buffer.split_at(size.bytes());
         match output {
             Output::Sector { multiple, long } => {
-                let address = self
-                    .checked_sector(size)
-                    .expect("write accepted for a valid sector");
+                let address = match self.checked_sector(size) {
+                    Ok(address) => address,
+                    Err(error) => {
+                        self.complete(error);
+                        return;
+                    }
+                };
+                self.cylinder = self.task.cylinder;
                 let ecc = long.then(|| check_bytes[..ECC_BYTES].try_into().unwrap());
                 self.disk
                     .as_mut()
@@ -537,6 +539,7 @@ impl Wd1002 {
                 let track = self
                     .track_index()
                     .expect("format accepted for a valid track");
+                self.cylinder = self.task.cylinder;
                 if self
                     .disk
                     .as_mut()
