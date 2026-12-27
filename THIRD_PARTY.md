@@ -43,32 +43,6 @@ notices into the app's `Contents/Resources/Licenses` directory. Treat
 reference manuals, firmware, disk images, and conformance fixtures as
 separate works with their own terms and provenance.
 
-The built-in imagegen tool revised the [macOS icon artwork](assets/macos/kaypro-icon.png)
-using the supplied hardware photo as a visual reference.
-
-> Revise the Kaypro 10 macOS Dock icon. The first image is the icon to edit.
-> Keep its dark teal rounded-square tile, transparent corners, and polished
-> icon rendering. The second image is the user's Kaypro 10 hardware reference.
-> Match its wide, boxy sheet-metal case with sharp black edges, gray lid, side
-> latches, and dark blue-gray striped faceplate. Recess a curved CRT in a deep
-> black bezel on the left. Show a few crisp green terminal marks on dark glass.
-> On the right, put a red power light and a dim drive light above the horizontal
-> stripes. Set the single black floppy drive vertically near the far right
-> edge, with its latch midway down. Include the separate matching keyboard
-> below, with black keys and a distinct right-hand numeric pad. Center the
-> system, large enough to read in the Dock. Use the photo for hardware shape
-> and proportions. Render a new illustration with no table, cables, loose
-> disks, logos, or small labels. Preserve genuine alpha outside the teal tile.
-
-A follow-up edit used this prompt.
-
-> Edit only the single light blue keycap near the upper-right of the main
-> keyboard, below the raised key cluster and left of the numerical keypad.
-> Recolor that keycap to the same satin charcoal black as its neighbors,
-> including its top and sides. Keep its exact shape, position, and highlights.
-> Preserve the rest of the Kaypro 10 icon as shown, including the other keys,
-> striped faceplate, green CRT terminal marks, lights, vertical floppy drive,
-> framing, teal tile, and transparent corners. Change nothing else.
 
 ## Emu198x Z80 MIT notice
 

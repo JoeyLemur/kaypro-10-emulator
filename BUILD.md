@@ -132,18 +132,3 @@ permission to bind local loopback TCP sockets.
 cargo test --locked --features gui -- --include-ignored
 ```
 
-### CPU validation
-
-The Apple Silicon test run checks opcode fetch and refresh, I/O wait states
-and late read data, maskable and non-maskable interrupt entry, and the
-prefixed flag-latch correction through kaypro-10-emulator's CPU pins.
-
-The upstream 0.9.4 tests passed all 218 default cases and all 67 checkpoints
-in each of ZEXDOC and ZEXALL. [ZEX fixture revision](https://github.com/agn453/ZEXALL/tree/8f71d418bae69a476a5a0e5c6e122c8801b8d9f4)
-
-On the public SingleStepTests Z80 corpus at commit `ebe1875d`, upstream 0.9.4
-disagreed on 885 prefixed SCF/CCF cases. With the adapter correction applied to
-a temporary copy of the upstream core, all 1,604,000 cases matched in both the
-final-state and T-state bus-trace suites. The corpus samples whole T-states.
-The pin tests exercise half-cycle edges, interrupts, and wait states separately.
-[SingleStepTests fixture revision](https://github.com/SingleStepTests/z80/tree/ebe1875d48f374bcfd4b505d8eb8ee751568b5f7)

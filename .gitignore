@@ -1,2 +1,5 @@
 /target/
+/disks/
+/roms/
+/reference/
 .DS_Store
