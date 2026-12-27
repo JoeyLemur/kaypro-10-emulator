@@ -1,6 +1,5 @@
 //! Native file pickers and media controls for the desktop session.
 
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -15,7 +14,6 @@ use sdl3::messagebox::{
 use sdl3::pixels::Color;
 use sdl3::render::{Canvas, FRect};
 use sdl3::video::Window;
-use tempfile::NamedTempFile;
 
 use kayproemu::floppy::FloppyDisk;
 use kayproemu::machine::Kaypro10;
@@ -23,9 +21,10 @@ use kayproemu::rom::{MonitorRom, ROM_SIZE, RomImages, load_character_rom};
 use kayproemu::winchester::WinchesterDisk;
 
 use super::{DiskActivity, preferences::Preferences, sdl_error};
+use crate::image_files::{BlankImage, write_new_image};
 use crate::{BootInput, Options};
 
-pub(super) const HEIGHT: f32 = 91.0;
+pub(super) const HEIGHT: f32 = 129.0;
 pub(super) const MIN_WIDTH: u32 = 992;
 const TEXT_SIZE: f32 = 1.5;
 const TEXT_CELL: f32 = 8.0 * TEXT_SIZE;
@@ -267,27 +266,6 @@ impl<'a> Session<'a> {
     }
 }
 
-/// Publish a complete image under a new name without touching existing files.
-fn write_new_image(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    let directory = path
-        .parent()
-        .filter(|directory| !directory.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let write_image = || -> io::Result<()> {
-        let mut temporary = NamedTempFile::new_in(directory)?;
-        write(temporary.as_file_mut())?;
-        temporary.as_file().sync_all()?;
-        temporary.persist_noclobber(path)?;
-        Ok(())
-    };
-    write_image().map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("Could not save {}: {error}", path.display()),
-        )
-    })
-}
-
 /// Recover from unavailable saved media. Explicit CLI paths still report a
 /// failing launch so scripts cannot silently use different media.
 fn load_selected<T>(
@@ -312,8 +290,12 @@ fn load_selected<T>(
 enum FileChoice {
     Monitor,
     Character,
-    Floppy,
-    Winchester,
+    Floppy {
+        create: bool,
+    },
+    Winchester {
+        create: bool,
+    },
     SaveWinchester {
         quit: bool,
     },
@@ -352,11 +334,11 @@ impl Picker {
             pattern: "*",
         };
         let image_filter = match &choice {
-            FileChoice::Floppy => Some(DialogFileFilter {
+            FileChoice::Floppy { create: false } => Some(DialogFileFilter {
                 name: "Floppy images",
                 pattern: "img;imd;td0;dsk;raw",
             }),
-            FileChoice::Winchester => Some(DialogFileFilter {
+            FileChoice::Winchester { create: false } => Some(DialogFileFilter {
                 name: "Winchester images",
                 pattern: "hd;hdd;img;dsk;raw",
             }),
@@ -368,6 +350,8 @@ impl Picker {
             let _ = sender.send(files);
         });
         let save_name = match &choice {
+            FileChoice::Floppy { create: true } => Some("blank-floppy.img"),
+            FileChoice::Winchester { create: true } => Some("blank-winchester.hd"),
             FileChoice::SaveWinchester { .. } => Some("kaypro-copy.hd"),
             FileChoice::SaveFloppy { default_name, .. } => Some(*default_name),
             _ => None,
@@ -432,13 +416,21 @@ impl Picker {
         path: PathBuf,
     ) -> io::Result<PickerStatus> {
         match self.choice {
-            FileChoice::Floppy => {
+            FileChoice::Floppy { create } => {
+                if create {
+                    BlankImage::Floppy.create(&path)?;
+                }
                 let disk = FloppyDisk::load(&path)?;
                 if let Some(panel) = replace_floppy(session, window, Some((path, disk)))? {
                     return Ok(PickerStatus::Active(panel));
                 }
             }
-            FileChoice::Winchester => session.select_winchester(path)?,
+            FileChoice::Winchester { create } => {
+                if create {
+                    BlankImage::Winchester.create(&path)?;
+                }
+                session.select_winchester(path)?;
+            }
             FileChoice::SaveWinchester { quit } => {
                 session.save_winchester_as(path)?;
                 if quit {
@@ -631,13 +623,15 @@ pub(super) enum Action {
     MountFloppy,
     Eject,
     SaveFloppy,
+    NewFloppy,
     Winchester,
     SaveWinchester,
+    NewWinchester,
     Reset,
 }
 
 impl Action {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Monitor,
         Self::Character,
         Self::MountFloppy,
@@ -646,20 +640,24 @@ impl Action {
         Self::Winchester,
         Self::SaveWinchester,
         Self::Reset,
+        Self::NewFloppy,
+        Self::NewWinchester,
     ];
 
     fn button(self, width: f32) -> FRect {
-        let (x, w) = match self {
-            Self::Monitor => (18.0, 108.0),
-            Self::Character => (134.0, 108.0),
-            Self::MountFloppy => (250.0, 156.0),
-            Self::Eject => (414.0, 72.0),
-            Self::SaveFloppy => (494.0, 144.0),
-            Self::Winchester => (646.0, 132.0),
-            Self::SaveWinchester => (786.0, 96.0),
-            Self::Reset => (width - 98.0, 80.0),
+        let (x, y, w) = match self {
+            Self::Monitor => (18.0, 12.0, 108.0),
+            Self::Character => (134.0, 12.0, 108.0),
+            Self::MountFloppy => (250.0, 12.0, 156.0),
+            Self::Eject => (414.0, 12.0, 72.0),
+            Self::SaveFloppy => (494.0, 12.0, 144.0),
+            Self::NewFloppy => (250.0, 50.0, 156.0),
+            Self::Winchester => (646.0, 12.0, 132.0),
+            Self::SaveWinchester => (786.0, 12.0, 96.0),
+            Self::NewWinchester => (646.0, 50.0, 132.0),
+            Self::Reset => (width - 98.0, 12.0, 80.0),
         };
-        FRect::new(x, 12.0, w, 30.0)
+        FRect::new(x, y, w, 30.0)
     }
 
     fn enabled(self, session: &Session<'_>) -> bool {
@@ -695,13 +693,21 @@ impl Action {
         let result = match self {
             Self::Monitor => Picker::open(window, FileChoice::Monitor).map(Some),
             Self::Character => Picker::open(window, FileChoice::Character).map(Some),
-            Self::MountFloppy => Picker::open(window, FileChoice::Floppy).map(Some),
+            Self::MountFloppy => {
+                Picker::open(window, FileChoice::Floppy { create: false }).map(Some)
+            }
             Self::SaveFloppy => {
                 Picker::save_floppy(session, window, AfterFloppySave::KeepMounted).map(Some)
             }
-            Self::Winchester => Picker::open(window, FileChoice::Winchester).map(Some),
+            Self::NewFloppy => Picker::open(window, FileChoice::Floppy { create: true }).map(Some),
+            Self::Winchester => {
+                Picker::open(window, FileChoice::Winchester { create: false }).map(Some)
+            }
             Self::SaveWinchester => {
                 Picker::open(window, FileChoice::SaveWinchester { quit: false }).map(Some)
+            }
+            Self::NewWinchester => {
+                Picker::open(window, FileChoice::Winchester { create: true }).map(Some)
             }
             Self::Reset => can_reset(session, window).map(|confirmed| {
                 if confirmed {
@@ -777,8 +783,10 @@ pub(super) fn draw_toolbar(
             Action::MountFloppy => ("Mount Floppy", Color::RGB(51, 60, 56)),
             Action::Eject => ("Eject", Color::RGB(51, 60, 56)),
             Action::SaveFloppy => ("Save Floppy", Color::RGB(51, 60, 56)),
+            Action::NewFloppy => ("New Floppy", Color::RGB(51, 60, 56)),
             Action::Winchester => ("Winchester", Color::RGB(51, 60, 56)),
             Action::SaveWinchester => ("Save HD", Color::RGB(51, 60, 56)),
+            Action::NewWinchester => ("New HD", Color::RGB(51, 60, 56)),
             Action::Reset if session.machine.is_some() => ("Reset", Color::RGB(42, 83, 55)),
             Action::Reset => ("Start", Color::RGB(42, 83, 55)),
         };
@@ -800,7 +808,7 @@ pub(super) fn draw_toolbar(
             canvas,
             dpi,
             area.x + (area.w - label.len() as f32 * TEXT_CELL) / 2.0,
-            21.0,
+            area.y + 9.0,
             color,
             label,
         )?;
@@ -824,7 +832,7 @@ pub(super) fn draw_toolbar(
             canvas,
             dpi,
             18.0 + index as f32 * column,
-            53.0,
+            91.0,
             color,
             &name,
         )?;
@@ -851,7 +859,7 @@ pub(super) fn draw_toolbar(
         ""
     };
     if !note.is_empty() {
-        text(canvas, dpi, 18.0, 72.0, Color::RGB(250, 183, 109), note)?;
+        text(canvas, dpi, 18.0, 110.0, Color::RGB(250, 183, 109), note)?;
     }
     Ok(())
 }

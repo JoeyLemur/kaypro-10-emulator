@@ -29,12 +29,7 @@ character cells using the CRTC's display address.
 
 ```sh
 work=$(mktemp -d)
-python3 - "$work/blank.hd" <<'PY'
-from pathlib import Path
-import sys
-
-Path(sys.argv[1]).write_bytes(b'\xe5' * 10_653_696)
-PY
+cargo run --release --locked -- create-hard-disk "$work/blank.hd"
 
 cargo run --release --locked -- \
   --boot-rom roms/81-302.u42 \

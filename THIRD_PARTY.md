@@ -1,7 +1,8 @@
 # Third-party notices
 
-The CPU core, optional SDL3 bindings, and GUI settings libraries are Cargo
-dependencies. `Cargo.lock` records the exact releases and registry checksums.
+Kayproemu uses Cargo dependencies for the CPU core, temporary files, and the
+optional SDL3 bindings and GUI settings. `Cargo.lock` records the exact releases
+and registry checksums.
 The CPU adapter, timing programs and SDL3 frontend were written for Kayproemu.
 
 | Crates | Published license |

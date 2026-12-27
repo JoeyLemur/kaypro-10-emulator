@@ -37,6 +37,9 @@ Launch with `target/release/kayproemu --gui` to choose media in the window.
 - **Char ROM** selects the raw 4 KiB character-generator image.
 - **Winchester** selects a raw 10 MiB Kaypro hard disk image or an emulator
   export with sector metadata. Choose the image that matches the monitor ROM.
+- **New HD** creates a blank Winchester image and selects it for the next
+  reset or startup. Install a matching system before booting from the new
+  image. [CP/M Winchester reload](cpm-boot.md)
 - **Save HD** writes the current Winchester to a new file, including any
   sector metadata. The saved copy becomes the selected image immediately and
   is restored on the next launch. This also clears a staged Winchester change.
@@ -44,6 +47,8 @@ Launch with `target/release/kayproemu --gui` to choose media in the window.
   (`.imd`), or TeleDisk (`.td0`). **Eject** removes the current floppy.
   After changing disks at the CP/M prompt, press Control-C so CP/M logs in
   the new medium before accessing it.
+- **New Floppy** creates a blank 400 KiB data image. If a modified floppy is
+  mounted, the GUI offers to save it before mounting the new image.
 - **Save Floppy** writes a new image and keeps the saved copy mounted for this
   session. Use `.img`, `.raw`, or `.dsk` for a raw Kaypro disk with normal
   sector marks. Use `.imd` for ImageDisk and TeleDisk sources or to retain
@@ -56,6 +61,9 @@ Launch with `target/release/kayproemu --gui` to choose media in the window.
   bootable floppy inserted, the monitor may boot from that floppy.
 
 The toolbar shows the selected filenames and indicates when a reset is needed.
+Both New controls write to new filenames, using raw Kaypro geometry and the
+CP/M empty directory byte (`E5`). Both blank formats are also available from
+the [command line](../README.md#create-blank-disk-images).
 The GUI saves all three ROM and Winchester paths as soon as their selections
 are accepted. On macOS they are stored in
 `~/Library/Application Support/Kayproemu/Kaypro 10/settings.json`. Launching
@@ -154,6 +162,13 @@ and `TYPE ROUNDTRP.TXT` displayed the line written before quitting. Tests used
 automated dialog responses to cancel a quit prompt and a save panel before
 saving successfully. Both source images still matched their originals. A
 separate smoke test opened the native Save As dialog.
+
+In the blank-media check, **New Floppy** mounted an empty data disk under
+CP/M 2.2H. `DIR C:` reported `NO FILE`, then `PIP` wrote a test file and `TYPE`
+read it back. **New HD** staged the blank Winchester and **Reset** mounted it.
+Both GUI files matched the corresponding command-line creations byte-for-byte.
+The test used automated picker responses, and smoke tests opened both native
+creation dialogs.
 
 With CP/M booted from the Winchester and the floppy assigned to `C:`,
 `PIP C:FLOPSAVE.TXT=A:FLOPSAVE.TXT[OV]` copied a text file to the floppy with

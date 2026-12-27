@@ -21,6 +21,20 @@ bar shows reads and writes for the floppy and Winchester. The
 [SDL3 frontend guide](docs/sdl3-frontend.md) covers both monitor ROMs,
 keyboard controls, and scratch disks.
 
+## Create blank disk images
+
+Choose **New Floppy** or **New HD** in the GUI, or create a file from the
+command line without loading ROMs.
+
+```sh
+cargo run --release --locked -- create-floppy blank.img
+cargo run --release --locked -- create-hard-disk blank.hd
+```
+
+The commands create raw images at new paths. The 400 KiB floppy is ready
+to use as a CP/M data disk. The 10,653,696-byte Winchester needs a system
+installation for booting. [CP/M Winchester reload](docs/cpm-boot.md)
+
 ## Run the headless boot trace
 
 Choose both raw ROM images at launch. A 4 KiB boot image selects the

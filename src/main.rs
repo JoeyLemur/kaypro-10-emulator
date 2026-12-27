@@ -2,6 +2,7 @@
 
 #[cfg(feature = "gui")]
 mod frontend;
+mod image_files;
 
 use std::env;
 use std::ffi::OsString;
@@ -17,7 +18,12 @@ use kayproemu::serial::SerialPort;
 use kayproemu::video::Video;
 use kayproemu::winchester::WinchesterDisk;
 
-const USAGE: &str = "Usage: kayproemu [--boot-rom FILE] [--character-rom FILE] [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen | --gui]\n\
+use image_files::BlankImage;
+
+const USAGE: &str = "Usage: kayproemu [--boot-rom FILE] [--character-rom FILE] [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen | --gui]
+       kayproemu create-floppy NEWFILE
+       kayproemu create-hard-disk NEWFILE
+Create commands write blank raw images without loading ROMs.\n\
 Run a headless boot. --t-states defaults to 2500000.\n\
 Use --gui for the SDL3 window and media pickers. GUI ROM and Winchester selections are remembered. Build with Cargo's gui feature. Headless runs require both ROM paths.\n\
 An 8 KiB boot ROM selects the Universal board. A 4 KiB boot ROM selects the original board.\n\
@@ -232,9 +238,30 @@ fn argument_error(message: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{message}\n{USAGE}"))
 }
 
-/// Run the selected frontend with the same ROM, disk and input options.
-fn run(arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
-    let options = Options::parse(arguments)?;
+/// Create a blank disk or run the selected emulator frontend.
+fn run(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
+    let first = arguments.next();
+    if let Some(command) = first.as_ref().and_then(|arg| arg.to_str()) {
+        let image = match command {
+            "create-floppy" => Some(BlankImage::Floppy),
+            "create-hard-disk" => Some(BlankImage::Winchester),
+            _ => None,
+        };
+        if let Some(image) = image {
+            let path = option_value(&mut arguments, command)?;
+            if arguments.next().is_some() {
+                return Err(argument_error(format!(
+                    "{command} takes one output filename"
+                )));
+            }
+            if path == "--help" || path == "-h" {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            return image.create(Path::new(&path));
+        }
+    }
+    let options = Options::parse(first.into_iter().chain(arguments))?;
     #[cfg(feature = "gui")]
     if options.mode == RunMode::Gui {
         return frontend::run(&options);
@@ -651,6 +678,42 @@ mod tests {
     use super::*;
     use kayproemu::floppy::IMAGE_BYTES;
     use kayproemu::rom::ROM_SIZE;
+
+    #[test]
+    fn creates_blank_media_without_roms_and_preserves_existing_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let floppy = directory.path().join("blank disk.img");
+        let winchester = directory.path().join("blank disk.hd");
+
+        run(["create-floppy".into(), floppy.clone().into_os_string()].into_iter()).unwrap();
+        run([
+            "create-hard-disk".into(),
+            winchester.clone().into_os_string(),
+        ]
+        .into_iter())
+        .unwrap();
+        let floppy_data = FloppyDisk::load(&floppy).unwrap();
+        let winchester_data = WinchesterDisk::load(&winchester).unwrap();
+        assert_eq!(floppy_data.as_bytes().len(), 409_600);
+        assert_eq!(winchester_data.as_bytes().len(), 10_653_696);
+        assert!(floppy_data.as_bytes().iter().all(|&byte| byte == 0xe5));
+        assert!(winchester_data.as_bytes().iter().all(|&byte| byte == 0xe5));
+
+        let error = run(["create-hard-disk".into(), floppy.clone().into_os_string()].into_iter())
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(floppy).unwrap(), floppy_data.as_bytes());
+
+        let wrong_format = directory.path().join("blank.imd");
+        let error = run([
+            "create-floppy".into(),
+            wrong_format.clone().into_os_string(),
+        ]
+        .into_iter())
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(!wrong_format.exists());
+    }
 
     #[test]
     fn schedules_floppy_insertion_in_t_states() {
