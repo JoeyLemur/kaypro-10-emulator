@@ -11,21 +11,20 @@ brew install sdl3 pkgconf
 cargo run --release --locked --features gui -- --gui
 ```
 
-Choose the boot ROM, character ROM, and Winchester image in the toolbar,
-then click **Start**. The GUI remembers these selections between launches.
-Use **Save HD** to save the Winchester to a new image and use that copy on
-the next launch. Use **Save Floppy** to save a diskette to a new image. The
-toolbar also mounts and ejects floppies and resets the machine.
-Resize the high-DPI window to scale the 6545 display. The bottom status
-bar shows reads and writes for the floppy and Winchester. The
+Choose the boot and character ROMs under **Machine** and the hard disk
+under **Winchester**, then click **Start**. The GUI remembers these
+selections between launches. The **Floppy** menu mounts and ejects
+diskettes. Both drive menus have a **Save as…** action.
+Resize the high-DPI window to scale the 6545 display. The bottom status bar
+shows mounted disks, drive activity, and active printer captures. The
 [SDL3 frontend guide](docs/sdl3-frontend.md) covers both monitor ROMs,
 keyboard controls, scratch disks, printer capture, and the Hayes-compatible
 [TCP BBS modem](docs/virtual-modem.md).
 
 ## Create blank disk images
 
-Choose **New Floppy** or **New HD** in the GUI, or create a file from the
-command line without loading ROMs.
+Choose **New blank image…** in the **Floppy** or **Winchester** menu, or
+create a file from the command line without loading ROMs.
 
 ```sh
 cargo run --release --locked -- create-floppy blank.img

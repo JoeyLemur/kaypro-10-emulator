@@ -138,7 +138,7 @@ impl VirtualModem {
             (Link::Connected(_), _) => "Modem Command",
             (Link::Idle, ModemMode::Raw) => "Modem Raw TCP",
             (Link::Idle, ModemMode::Telnet) => "Modem Telnet",
-            (Link::Idle, ModemMode::Off) => "Modem Off",
+            (Link::Idle, ModemMode::Off) => "Modem",
         }
     }
 

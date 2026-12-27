@@ -1,9 +1,11 @@
 //! SDL3 presentation and host input for the emulated Kaypro.
 
 mod capture;
+mod chrome;
 mod controls;
 mod modem;
 mod preferences;
+mod text;
 
 use std::io;
 use std::thread;
@@ -21,16 +23,16 @@ use kayproemu::serial::SerialPort;
 use kayproemu::video::Video;
 
 use crate::Options;
-use controls::{Action, PickerStatus, QuitAction, Session};
+use chrome::Chrome;
+use controls::{PickerStatus, QuitAction, Session};
 use preferences::Preferences;
+use text::Text;
 
 const REFRESH_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const MAX_CLOCK_STEP: Duration = Duration::from_millis(100);
 const EDGE_NS: u128 = 125; // Two edges per 4 MHz T-state.
 const ACCESS_HOLD_EDGES: u64 = 2_000_000; // Keep short transfers visible for 250 ms.
-const STATUS_HEIGHT: f32 = 40.0;
 const DISPLAY_MARGIN: f32 = 24.0;
-const STATUS_TEXT_SCALE: f32 = 1.5;
 const PHOSPHOR: [u8; 4] = [143, 235, 174, 255];
 const DIM_PHOSPHOR: [u8; 4] = [71, 129, 89, 255];
 
@@ -52,16 +54,17 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         .build()
         .map_err(sdl_error)?;
     window
-        .set_minimum_size(controls::MIN_WIDTH, 350)
+        .set_minimum_size(chrome::MIN_WIDTH, 350)
         .map_err(sdl_error)?;
     let mut canvas = create_renderer(window, None).map_err(sdl_error)?;
     video.text_input().start(canvas.window());
     let creator = canvas.texture_creator();
+    let mut labels = Text::new(&creator)?;
     let mut texture = None;
     let mut events = sdl.event_pump().map_err(sdl_error)?;
     let mut picker = None;
     let mut auto_export = options.save_hard_disk.as_deref();
-    let mut hover = None;
+    let mut chrome = Chrome::default();
     let mut last_frame = Instant::now();
     let mut remainder = 0;
 
@@ -80,23 +83,38 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
             }
             match event {
                 Event::MouseMotion { x, y, .. } => {
-                    hover = Action::at(canvas.window(), x, y);
+                    let (_, point) = chrome::pointer_position(canvas.window(), x, y);
+                    chrome.set_pointer(Some(point));
                 }
                 Event::Window {
                     win_event: WindowEvent::MouseLeave,
                     ..
-                } => hover = None,
+                } => chrome.set_pointer(None),
+                Event::Window {
+                    win_event: WindowEvent::FocusLost,
+                    ..
+                } => chrome.close_menu(),
                 Event::MouseButtonDown {
                     mouse_btn: MouseButton::Left,
                     x,
                     y,
                     ..
                 } => {
-                    if let Some(action) = Action::at(canvas.window(), x, y) {
+                    let (width, point) = chrome::pointer_position(canvas.window(), x, y);
+                    if let Some(action) = chrome.click(width, point, &session) {
                         picker = action.activate(&mut session, canvas.window());
                         skip_clock = true;
                     }
                 }
+                Event::KeyDown {
+                    keycode: Some(key), ..
+                } if chrome.menu_open() => {
+                    if let Some(action) = chrome.menu_key(key, &session) {
+                        picker = action.activate(&mut session, canvas.window());
+                        skip_clock = true;
+                    }
+                }
+                _ if chrome.menu_open() => {}
                 _ => {
                     if let Some(machine) = &mut session.machine {
                         forward_keyboard(machine, event);
@@ -144,7 +162,14 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
             controls::report_error(canvas.window(), error);
         }
 
-        draw(&mut canvas, &creator, &mut texture, &session, hover)?;
+        draw(
+            &mut canvas,
+            &creator,
+            &mut texture,
+            &mut labels,
+            &session,
+            &chrome,
+        )?;
         thread::sleep(REFRESH_INTERVAL.saturating_sub(now.elapsed()));
     }
     Ok(())
@@ -251,8 +276,9 @@ fn draw<'a>(
     canvas: &mut Canvas<Window>,
     creator: &'a TextureCreator<WindowContext>,
     texture: &mut Option<Texture<'a>>,
+    labels: &mut Text<'a>,
     session: &Session<'_>,
-    hover: Option<Action>,
+    chrome: &Chrome,
 ) -> io::Result<()> {
     if canvas.window().is_minimized() {
         return Ok(());
@@ -265,7 +291,7 @@ fn draw<'a>(
     let width = pixels_w as f32 / dpi;
     let height = pixels_h as f32 / dpi;
     canvas.set_scale(dpi, dpi).map_err(sdl_error)?;
-    canvas.set_draw_color(Color::RGB(19, 23, 22));
+    canvas.set_draw_color(Color::RGB(16, 20, 22));
     canvas.clear();
 
     let video = session.machine.as_ref().map(Kaypro10::video);
@@ -290,7 +316,7 @@ fn draw<'a>(
         upload_display(raster, video)?;
         let area = fit_display(
             width,
-            height - STATUS_HEIGHT - controls::HEIGHT,
+            height - chrome::FOOTER_HEIGHT - chrome::HEADER_HEIGHT,
             raster_w,
             raster_h,
         );
@@ -298,41 +324,7 @@ fn draw<'a>(
         canvas.draw_rect(area).map_err(sdl_error)?;
         canvas.copy(raster, None, area).map_err(sdl_error)?;
     }
-    controls::draw_toolbar(canvas, session, dpi, width, hover)?;
-
-    let top = height - STATUS_HEIGHT;
-    canvas.set_draw_color(Color::RGB(29, 35, 33));
-    canvas
-        .fill_rect(FRect::new(0.0, top, width, STATUS_HEIGHT))
-        .map_err(sdl_error)?;
-    canvas.set_draw_color(Color::RGB(53, 62, 58));
-    canvas
-        .fill_rect(FRect::new(0.0, top, width, 1.0))
-        .map_err(sdl_error)?;
-    let edge = session.machine.as_ref().map_or(0, Kaypro10::elapsed_edges);
-    let floppy_mounted = session
-        .machine
-        .as_ref()
-        .is_some_and(|machine| machine.floppy().disk().is_some());
-    draw_drive(
-        canvas,
-        dpi,
-        (24.0, top + 20.0),
-        "FLOPPY",
-        drive_status(floppy_mounted, session.activity.floppy, edge),
-    )?;
-    draw_drive(
-        canvas,
-        dpi,
-        (206.0, top + 20.0),
-        "WINCHESTER",
-        drive_status(
-            session.winchester().is_some(),
-            session.activity.winchester,
-            edge,
-        ),
-    )?;
-    controls::draw_capture_status(canvas, session, dpi, width, top + 14.0)?;
+    chrome.draw(canvas, labels, session, width, height, dpi)?;
     if !canvas.present() {
         return Err(sdl_error(sdl3::get_error()));
     }
@@ -348,7 +340,7 @@ fn fit_display(width: f32, height: f32, raster_w: u32, raster_h: u32) -> FRect {
     let fitted_h = raster_h as f32 * scale;
     FRect::new(
         (width - fitted_w) / 2.0,
-        controls::HEIGHT + (height - fitted_h) / 2.0,
+        chrome::HEADER_HEIGHT + (height - fitted_h) / 2.0,
         fitted_w,
         fitted_h,
     )
@@ -383,35 +375,6 @@ fn drive_status(mounted: bool, access: Option<Access>, now: u64) -> (&'static st
         Some(_) => ("READ", Color::RGB(143, 235, 174)),
         None => ("IDLE", Color::RGB(158, 175, 164)),
     }
-}
-
-/// Draw a disk indicator and its status in DPI-independent coordinates.
-fn draw_drive(
-    canvas: &mut Canvas<Window>,
-    dpi: f32,
-    (x, center): (f32, f32),
-    label: &str,
-    (state, color): (&str, Color),
-) -> io::Result<()> {
-    canvas.set_draw_color(color);
-    canvas
-        .fill_rect(FRect::new(x, center - 4.0, 8.0, 8.0))
-        .map_err(sdl_error)?;
-    let text_scale = dpi * STATUS_TEXT_SCALE;
-    canvas
-        .set_scale(text_scale, text_scale)
-        .map_err(sdl_error)?;
-    let text_x = (x + 18.0) / STATUS_TEXT_SCALE;
-    let text_y = (center - 6.0) / STATUS_TEXT_SCALE;
-    canvas.set_draw_color(Color::RGB(226, 232, 227));
-    canvas
-        .draw_debug_text(label, (text_x, text_y))
-        .map_err(sdl_error)?;
-    canvas.set_draw_color(color);
-    canvas
-        .draw_debug_text(state, (text_x + (label.len() as f32 + 1.0) * 8.0, text_y))
-        .map_err(sdl_error)?;
-    canvas.set_scale(dpi, dpi).map_err(sdl_error)
 }
 
 fn sdl_error(error: impl std::fmt::Display) -> io::Error {

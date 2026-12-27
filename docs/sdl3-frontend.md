@@ -14,7 +14,9 @@ The frontend renders the active 6545 raster from the character EPROM,
 display address and video attributes. The 80-column monitor modes use
 a 640×400 raster. SDL scales it with linear filtering and preserves its
 aspect ratio as the window changes size. On a Retina display SDL uses
-the full backing resolution. The status bar retains its size in window
+the full backing resolution. The GUI menus and status labels use
+antialiased Inter at the drawable resolution. The 6545 text uses the
+selected character ROM. The status bar retains its size in window
 points. Its drive lights hold each data-port read or write for 250 ms
 so brief transfers are visible. Polling controller status does not
 light the indicators. [SDL3 high-DPI behavior](https://wiki.libsdl.org/SDL3/README-highdpi)
@@ -39,37 +41,38 @@ shows the call state and offers **Hang Up**.
 ## Configure the emulator in the window
 
 Launch with `target/release/kayproemu --gui` to choose media in the window.
+After opening a menu, use Up and Down to highlight an enabled item and
+Return to select it. Press Escape or click outside the menu to close it.
 
-- **Boot ROM** opens a file picker for a raw 4 KiB or 8 KiB monitor image.
-- **Char ROM** selects the raw 4 KiB character-generator image.
-- **Winchester** selects a raw 10 MiB Kaypro hard disk image or an emulator
-  export with sector metadata. Choose the image that matches the monitor ROM.
-- **New HD** creates a blank Winchester image and selects it for the next
-  reset or startup. Install a matching system before booting from the new
-  image. [CP/M Winchester reload](cpm-boot.md)
-- **Save HD** writes the current Winchester to a new file, including any
-  sector metadata. The saved copy becomes the selected image immediately and
-  is restored on the next launch. This also clears a staged Winchester change.
-- **Mount Floppy** opens a picker for a raw 400 KiB Kaypro image, ImageDisk
-  (`.imd`), or TeleDisk (`.td0`). **Eject** removes the current floppy.
+- **Machine** contains **Boot ROM…** for a raw 4 KiB or 8 KiB monitor image
+  and **Character ROM…** for a raw 4 KiB character-generator image.
+- **Floppy** contains **Mount image…** for raw 400 KiB Kaypro, ImageDisk
+  (`.imd`), and TeleDisk (`.td0`) files. **Eject** removes the diskette.
   After changing disks at the CP/M prompt, press Control-C so CP/M logs in
-  the new medium before accessing it.
-- **New Floppy** creates a blank 400 KiB data image. If a modified floppy is
-  mounted, the GUI offers to save it before mounting the new image.
-- **Save Floppy** writes a new image and keeps the saved copy mounted for this
+  the new medium. **New blank image…** creates and mounts an empty 400 KiB
+  data disk. **Save as…** writes a new image and keeps it mounted for this
   session. Use `.img`, `.raw`, or `.dsk` for a raw Kaypro disk with normal
   sector marks. Use `.imd` for ImageDisk and TeleDisk sources or to retain
   deleted sector marks. ImageDisk preserves each track's density, sector
-  order, IDs, sizes, and data marks. A filename without an extension gets the
-  suggested format's extension. [Floppy image formats](floppy-81-180.md)
-- **Start** boots the machine after both ROMs are selected. **Reset** restarts
-  a running machine. A pending ROM or Winchester selection takes effect on
-  reset and clears emulated RAM. An ordinary reset preserves RAM. With a
-  bootable floppy inserted, the monitor may boot from that floppy.
+  order, IDs, sizes, and data marks. A filename without an extension gets
+  the suggested format's extension. [Floppy image formats](floppy-81-180.md)
+- **Winchester** contains **Select image…** for a raw 10 MiB Kaypro hard
+  disk or an emulator export with sector metadata. Choose the image that
+  matches the monitor ROM. **New blank image…** creates an empty Winchester
+  and selects it for the next reset or startup. **Save as…** writes the
+  mounted Winchester, including its sector metadata, to a new file. The
+  saved copy becomes the selected image and clears any staged Winchester
+  change. [CP/M Winchester reload](cpm-boot.md)
+- **Start** boots after both ROMs are selected. **Reset** restarts the
+  running machine and preserves RAM. When the button reads **Apply reset**,
+  it loads the staged ROM or Winchester changes and clears RAM. The monitor
+  may boot from the floppy if a bootable diskette is inserted.
 
-The toolbar shows the selected filenames and indicates when a reset is needed.
-Both New controls write to new filenames, using raw Kaypro geometry and the
-CP/M empty directory byte (`E5`). Both blank formats are also available from
+The menus show the selected filenames. The status bar shows mounted media,
+drive activity, and active printer captures. An amber drive indicator marks
+unsaved changes while the drive is idle. Both blank-image actions write to
+new filenames using raw Kaypro geometry and the CP/M empty directory byte
+(`E5`). Both blank formats are also available from
 the [command line](../README.md#create-blank-disk-images).
 The GUI saves all three ROM and Winchester paths as soon as their selections
 are accepted. On macOS they are stored in
@@ -97,12 +100,12 @@ the remembered image path as selected in the window.
 
 ## Capture printer output
 
-Click **Capture Parallel** for the parallel port or **Capture Serial** for
-the Serial Printer connector. Both offer **New File**, **Append**, and
+Open **Capture** and choose **Capture parallel printer…** or
+**Capture serial printer…**. Both offer **New File**, **Append**, and
 **Overwrite**. **Append** adds bytes to an existing file. **Overwrite** asks
 for confirmation before replacing the selected file's contents. Use separate
-files to capture both printers at the same time. The status bar shows each
-active destination. **Stop Parallel** or **Stop Serial** closes its own file.
+files to capture both printers at the same time. The menu shows each active
+destination under **Stop parallel capture** or **Stop serial capture**.
 Captures stay active across an emulator reset and close on normal quit.
 
 Both printer endpoints stay ready when capture is off. The files contain
@@ -159,6 +162,13 @@ to a new file. The original image is opened read-only.
 
 ## macOS verification
 
+The compact layout was checked at 1040×700 and 668×480 window points on
+a Retina display. The smoke test used SDL events and automated dialog
+responses to navigate menus, select a character ROM, and open modem
+settings. CP/M 2.2H listed `CHECK.COM` from a floppy mounted through the
+menu and printed a file to a parallel capture started and stopped there.
+The headless `81-302.u42` serial trace still matched the checked-in capture.
+
 The native macOS runs used SDL 3.4.22 with a 2× display scale.
 `81-302.u42` reached CP/M 2.2H and `81-478.u42` reached CP/M 2.2u1.
 For both ROMs, SDL text and key events exercised Backspace, Return and
@@ -189,8 +199,9 @@ byte-for-byte and matched its source scratch image.
 
 To check Winchester writes across a restart, boot CP/M and enter
 `PIP ROUNDTRP.TXT=CON:` at `A0>`. Enter a line of text, press Return, then
-press Control-Z to finish the file. Use **Save HD** and quit, or choose
-**Save As and Quit** when closing the window. Launch with `--gui` and enter
+press Control-Z to finish the file. Save through **Winchester** → **Save as…**
+or choose **Save As and Quit** when closing the window. Relaunch with
+`--gui` and enter
 `TYPE ROUNDTRP.TXT` to read the contents from the saved image.
 
 On macOS, this check used the Winchester toolbar save with `81-302.u42` and
@@ -200,9 +211,10 @@ automated dialog responses to cancel a quit prompt and a save panel before
 saving successfully. Both source images still matched their originals. A
 separate smoke test opened the native Save As dialog.
 
-In the blank-media check, **New Floppy** mounted an empty data disk under
+In the blank-media check, the **Floppy** menu mounted an empty data disk under
 CP/M 2.2H. `DIR C:` reported `NO FILE`, then `PIP` wrote a test file and `TYPE`
-read it back. **New HD** staged the blank Winchester and **Reset** mounted it.
+read it back. The Winchester creation action staged the blank image and a
+reset mounted it.
 Both GUI files matched the corresponding command-line creations byte-for-byte.
 The test used automated picker responses, and smoke tests opened both native
 creation dialogs.
@@ -214,7 +226,7 @@ saved image and pressing Control-C, `TYPE C:FLOPSAVE.TXT` read back the
 original text under `81-302.u42`. Canceling the eject prompt or its save
 panel kept the floppy mounted.
 
-Under `81-478.u42`, **Save Floppy** wrote an ImageDisk copy and kept it mounted.
+Under `81-478.u42`, the floppy save action wrote an ImageDisk copy and kept it mounted.
 After more CP/M writes to both drives, **Save As and Quit** saved both images.
 After relaunch and floppy remount, CP/M read both files back. The scratch
 source images matched their originals. The tests used automated dialog

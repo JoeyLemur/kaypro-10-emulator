@@ -1,7 +1,7 @@
 # Dial TCP BBSes from CP/M
 
 The SDL3 frontend attaches a virtual Hayes modem to the Kaypro 10's
-**Serial Data/Modem** port. Click **Modem Off** in the toolbar and choose
+**Serial Data/Modem** port. Click **Modem** and choose
 **Raw TCP** or **Telnet** to match the BBS. The GUI remembers that choice.
 Use the same control to hang up, disable the modem, or change protocols.
 Changing protocols ends the current call.

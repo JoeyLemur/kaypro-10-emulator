@@ -1,8 +1,8 @@
 # Third-party notices
 
 Kayproemu uses Cargo dependencies for the CPU core, temporary files, and the
-optional SDL3 bindings and GUI settings. `Cargo.lock` records the exact releases
-and registry checksums.
+optional SDL3 bindings, GUI settings, and font rasterization. `Cargo.lock`
+records the exact releases and registry checksums.
 The CPU adapter, timing programs and SDL3 frontend were written for Kayproemu.
 
 | Crates | Published license |
@@ -12,6 +12,9 @@ The CPU adapter, timing programs and SDL3 frontend were written for Kayproemu.
 | `unicode-ident` | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | `sdl3` 0.24.0 | MIT |
 | `sdl3-sys` and system SDL3 | Zlib |
+| `fontdue` 0.9.5 | MIT OR Apache-2.0 OR Zlib |
+| `ttf-parser` | MIT OR Apache-2.0 |
+| `core_maths`, `libm` | MIT |
 | `bitflags`, `libc`, `pkg-config`, `vcpkg` | MIT OR Apache-2.0 |
 | `serde_json`, `tempfile`, `cfg-if`, `errno`, `fastrand`, `getrandom`, `itoa`, `once_cell`, `windows-link`, `windows-sys` | MIT OR Apache-2.0 |
 | `rustix`, `linux-raw-sys` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
@@ -25,6 +28,11 @@ published crate is `90323c8d63f51eb7af7ba102ec51cd227efbba41`.
 
 The macOS frontend links to the SDL3 installation reported by pkg-config.
 [Rust SDL3 binding license](https://docs.rs/crate/sdl3/0.24.0) · [SDL license](https://www.libsdl.org/license.php)
+
+The GUI bundles Inter Regular and Inter Medium from the official Inter 4.1
+release. The Inter Project Authors distribute these fonts under the SIL Open
+Font License 1.1.
+[Inter 4.1 release](https://github.com/rsms/inter/releases/tag/v4.1) · [Bundled font license](assets/fonts/Inter-OFL.txt)
 
 Collect the applicable license texts and notices from the locked dependency
 sources when packaging an emulator release. Treat reference manuals, firmware,

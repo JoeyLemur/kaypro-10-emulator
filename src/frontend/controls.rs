@@ -12,8 +12,6 @@ use sdl3::messagebox::{
     ButtonData, ClickedButton, MessageBoxButtonFlag, MessageBoxFlag, show_message_box,
     show_simple_message_box,
 };
-use sdl3::pixels::Color;
-use sdl3::render::{Canvas, FRect};
 use sdl3::video::Window;
 
 use kayproemu::floppy::FloppyDisk;
@@ -32,11 +30,6 @@ use super::{
 use crate::image_files::{BlankImage, write_new_image};
 use crate::{BootInput, Options};
 
-pub(super) const HEIGHT: f32 = 129.0;
-pub(super) const MIN_WIDTH: u32 = 992;
-const TEXT_SIZE: f32 = 1.5;
-const TEXT_CELL: f32 = 8.0 * TEXT_SIZE;
-
 /// The running machine, selected files and media staged for the next boot.
 pub(super) struct Session<'a> {
     pub(super) machine: Option<Kaypro10>,
@@ -53,7 +46,51 @@ pub(super) struct Session<'a> {
     rom_pending: bool,
 }
 
+/// A read-only view of media and peripheral state for the window chrome.
+pub(super) struct ControlStatus<'a> {
+    pub(super) boot_rom: Option<&'a Path>,
+    pub(super) character_rom: Option<&'a Path>,
+    pub(super) floppy: Option<&'a Path>,
+    pub(super) winchester: Option<&'a Path>,
+    pub(super) floppy_mounted: bool,
+    pub(super) floppy_scheduled: bool,
+    pub(super) floppy_changed: bool,
+    pub(super) winchester_mounted: bool,
+    pub(super) winchester_pending: bool,
+    pub(super) winchester_changed: bool,
+    pub(super) reset_pending: bool,
+    pub(super) captures: [Option<&'a Path>; PrinterPort::ALL.len()],
+    pub(super) modem_label: &'static str,
+    pub(super) modem_active: bool,
+}
+
 impl<'a> Session<'a> {
+    pub(super) fn control_status(&self) -> ControlStatus<'_> {
+        ControlStatus {
+            boot_rom: self.monitor.as_ref().map(|(path, _)| path.as_path()),
+            character_rom: self.character.as_ref().map(|(path, _)| path.as_path()),
+            floppy: self.floppy_path.as_deref(),
+            winchester: self.winchester_path.as_deref(),
+            floppy_mounted: self
+                .machine
+                .as_ref()
+                .is_some_and(|machine| machine.floppy().disk().is_some()),
+            floppy_scheduled: self.input.floppy.is_some(),
+            floppy_changed: self.floppy_changed(),
+            winchester_mounted: self
+                .machine
+                .as_ref()
+                .is_some_and(|machine| machine.winchester().disk().is_some()),
+            winchester_pending: self.pending_disk.is_some(),
+            winchester_changed: self.winchester_changed(),
+            reset_pending: self.machine.is_some()
+                && (self.rom_pending || self.pending_disk.is_some()),
+            captures: PrinterPort::ALL.map(|port| self.capture(port).map(PrinterCapture::path)),
+            modem_label: self.modem.button_label(),
+            modem_active: self.modem.has_call(),
+        }
+    }
+
     /// Restore saved paths, with explicit command-line choices taking precedence.
     pub(super) fn new(
         options: &'a Options,
@@ -821,42 +858,7 @@ pub(super) enum Action {
 }
 
 impl Action {
-    const ALL: [Self; 13] = [
-        Self::Monitor,
-        Self::Character,
-        Self::MountFloppy,
-        Self::Eject,
-        Self::SaveFloppy,
-        Self::Winchester,
-        Self::SaveWinchester,
-        Self::Reset,
-        Self::Capture(PrinterPort::Parallel),
-        Self::Capture(PrinterPort::Serial),
-        Self::NewFloppy,
-        Self::NewWinchester,
-        Self::Modem,
-    ];
-
-    fn button(self, width: f32) -> FRect {
-        let (x, y, w) = match self {
-            Self::Monitor => (18.0, 12.0, 108.0),
-            Self::Character => (134.0, 12.0, 108.0),
-            Self::MountFloppy => (250.0, 12.0, 156.0),
-            Self::Eject => (414.0, 12.0, 72.0),
-            Self::SaveFloppy => (494.0, 12.0, 144.0),
-            Self::NewFloppy => (250.0, 50.0, 156.0),
-            Self::Winchester => (646.0, 12.0, 132.0),
-            Self::SaveWinchester => (786.0, 12.0, 96.0),
-            Self::NewWinchester => (646.0, 50.0, 132.0),
-            Self::Capture(PrinterPort::Parallel) => (18.0, 50.0, 224.0),
-            Self::Capture(PrinterPort::Serial) => (414.0, 50.0, 224.0),
-            Self::Modem => (786.0, 50.0, 188.0),
-            Self::Reset => (width - 98.0, 12.0, 80.0),
-        };
-        FRect::new(x, y, w, 30.0)
-    }
-
-    fn enabled(self, session: &Session<'_>) -> bool {
+    pub(super) fn enabled(self, session: &Session<'_>) -> bool {
         match self {
             Self::Eject => session.floppy_path.is_some(),
             Self::SaveFloppy => session.floppy().is_some(),
@@ -864,21 +866,6 @@ impl Action {
             Self::Reset => session.monitor.is_some() && session.character.is_some(),
             _ => true,
         }
-    }
-
-    /// Hit-test in the same DPI-independent coordinates used by the renderer.
-    pub(super) fn at(window: &Window, x: f32, y: f32) -> Option<Self> {
-        let (width, height) = window.size();
-        let (pixels_w, pixels_h) = window.size_in_pixels();
-        let dpi = window.display_scale().max(1.0);
-        let logical_w = pixels_w as f32 / dpi;
-        let logical_h = pixels_h as f32 / dpi;
-        let x = x * logical_w / width.max(1) as f32;
-        let y = y * logical_h / height.max(1) as f32;
-        Self::ALL.into_iter().find(|action| {
-            let area = action.button(logical_w);
-            (area.x..area.x + area.w).contains(&x) && (area.y..area.y + area.h).contains(&y)
-        })
     }
 
     /// Dispatch the selected control on the SDL thread.
@@ -957,204 +944,6 @@ pub(super) fn report_startup_notices(window: &Window, notices: &[String]) {
     {
         eprintln!("{message}");
     }
-}
-
-/// Render controls and filenames above the guest raster.
-pub(super) fn draw_toolbar(
-    canvas: &mut Canvas<Window>,
-    session: &Session<'_>,
-    dpi: f32,
-    width: f32,
-    hover: Option<Action>,
-) -> io::Result<()> {
-    canvas.set_draw_color(Color::RGB(29, 35, 33));
-    canvas
-        .fill_rect(FRect::new(0.0, 0.0, width, HEIGHT))
-        .map_err(sdl_error)?;
-    canvas.set_draw_color(Color::RGB(53, 62, 58));
-    canvas
-        .fill_rect(FRect::new(0.0, HEIGHT - 1.0, width, 1.0))
-        .map_err(sdl_error)?;
-    for action in Action::ALL {
-        let area = action.button(width);
-        let enabled = action.enabled(session);
-        let (label, fill) = match action {
-            Action::Monitor => ("Boot ROM", Color::RGB(51, 60, 56)),
-            Action::Character => ("Char ROM", Color::RGB(51, 60, 56)),
-            Action::MountFloppy => ("Mount Floppy", Color::RGB(51, 60, 56)),
-            Action::Eject => ("Eject", Color::RGB(51, 60, 56)),
-            Action::SaveFloppy => ("Save Floppy", Color::RGB(51, 60, 56)),
-            Action::NewFloppy => ("New Floppy", Color::RGB(51, 60, 56)),
-            Action::Winchester => ("Winchester", Color::RGB(51, 60, 56)),
-            Action::SaveWinchester => ("Save HD", Color::RGB(51, 60, 56)),
-            Action::NewWinchester => ("New HD", Color::RGB(51, 60, 56)),
-            Action::Capture(PrinterPort::Parallel)
-                if session.capture(PrinterPort::Parallel).is_some() =>
-            {
-                ("Stop Parallel", Color::RGB(102, 67, 43))
-            }
-            Action::Capture(PrinterPort::Parallel) => ("Capture Parallel", Color::RGB(51, 60, 56)),
-            Action::Capture(PrinterPort::Serial)
-                if session.capture(PrinterPort::Serial).is_some() =>
-            {
-                ("Stop Serial", Color::RGB(102, 67, 43))
-            }
-            Action::Capture(PrinterPort::Serial) => ("Capture Serial", Color::RGB(51, 60, 56)),
-            Action::Modem => {
-                let fill = if session.modem.has_call() {
-                    Color::RGB(42, 83, 55)
-                } else {
-                    Color::RGB(51, 60, 56)
-                };
-                (session.modem.button_label(), fill)
-            }
-            Action::Reset if session.machine.is_some() => ("Reset", Color::RGB(42, 83, 55)),
-            Action::Reset => ("Start", Color::RGB(42, 83, 55)),
-        };
-        let fill = if !enabled {
-            Color::RGB(38, 44, 41)
-        } else if hover == Some(action) {
-            Color::RGB(fill.r + 16, fill.g + 16, fill.b + 16)
-        } else {
-            fill
-        };
-        canvas.set_draw_color(fill);
-        canvas.fill_rect(area).map_err(sdl_error)?;
-        let color = if enabled {
-            Color::RGB(233, 240, 234)
-        } else {
-            Color::RGB(136, 150, 142)
-        };
-        text(
-            canvas,
-            dpi,
-            area.x + (area.w - label.len() as f32 * TEXT_CELL) / 2.0,
-            area.y + 9.0,
-            color,
-            label,
-        )?;
-    }
-
-    let column = (width - 36.0) / 4.0;
-    let color = Color::RGB(191, 205, 197);
-    let boot = session.monitor.as_ref().map(|(path, _)| path.as_path());
-    let character = session.character.as_ref().map(|(path, _)| path.as_path());
-    for (index, (label, path)) in [
-        ("BOOT", boot),
-        ("CHAR", character),
-        ("FLOPPY", session.floppy_path.as_deref()),
-        ("HD", session.winchester_path.as_deref()),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let name = file_label(label, path, ((column - 8.0) / TEXT_CELL) as usize);
-        text(
-            canvas,
-            dpi,
-            18.0 + index as f32 * column,
-            91.0,
-            color,
-            &name,
-        )?;
-    }
-    let note = if !Action::Reset.enabled(session) {
-        "Choose a boot ROM and character ROM to start."
-    } else if session.machine.is_some() && session.pending_disk.is_some() {
-        if session.rom_pending {
-            "Reset to apply the selected ROMs and Winchester."
-        } else {
-            "Reset to apply the selected Winchester."
-        }
-    } else if session.rom_pending {
-        "Reset to apply the selected ROMs."
-    } else if session.winchester_changed() && session.floppy_changed() {
-        "Floppy and Winchester have unsaved changes."
-    } else if session.winchester_changed() {
-        "Winchester has unsaved changes."
-    } else if session.floppy_changed() {
-        "Floppy has unsaved changes."
-    } else if session.input.floppy.is_some() && session.machine.is_some() {
-        "Floppy insertion scheduled."
-    } else {
-        ""
-    };
-    if !note.is_empty() {
-        text(canvas, dpi, 18.0, 110.0, Color::RGB(250, 183, 109), note)?;
-    }
-    Ok(())
-}
-
-/// Show the active capture destinations beside the drive activity indicators.
-pub(super) fn draw_capture_status(
-    canvas: &mut Canvas<Window>,
-    session: &Session<'_>,
-    dpi: f32,
-    width: f32,
-    y: f32,
-) -> io::Result<()> {
-    let active = PrinterPort::ALL
-        .into_iter()
-        .filter_map(|port| session.capture(port).map(|capture| (port, capture)));
-    let x = 442.0;
-    let column = (width - x - 18.0) / active.clone().count().max(1) as f32;
-    let capacity = ((column - 8.0) / TEXT_CELL) as usize;
-    for (index, (port, capture)) in active.enumerate() {
-        let label = match port {
-            PrinterPort::Parallel => "PARALLEL",
-            PrinterPort::Serial => "SERIAL",
-        };
-        let label = file_label(label, Some(capture.path()), capacity);
-        text(
-            canvas,
-            dpi,
-            x + index as f32 * column,
-            y,
-            Color::RGB(250, 183, 109),
-            &label,
-        )?;
-    }
-    Ok(())
-}
-
-/// SDL's bitmap labels use ASCII. The stored filesystem paths keep their full names.
-fn file_label(label: &str, path: Option<&Path>, capacity: usize) -> String {
-    let name = path
-        .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy());
-    let mut text = format!("{label} {}", name.as_deref().unwrap_or("-"));
-    text = text
-        .chars()
-        .map(|c| {
-            if c.is_ascii_graphic() || c == ' ' {
-                c
-            } else {
-                '?'
-            }
-        })
-        .collect();
-    if text.len() > capacity {
-        text.truncate(capacity.saturating_sub(3));
-        text.push_str("...");
-    }
-    text
-}
-
-fn text(
-    canvas: &mut Canvas<Window>,
-    dpi: f32,
-    x: f32,
-    y: f32,
-    color: Color,
-    label: &str,
-) -> io::Result<()> {
-    let scale = dpi * TEXT_SIZE;
-    canvas.set_scale(scale, scale).map_err(sdl_error)?;
-    canvas.set_draw_color(color);
-    canvas
-        .draw_debug_text(label, (x / TEXT_SIZE, y / TEXT_SIZE))
-        .map_err(sdl_error)?;
-    canvas.set_scale(dpi, dpi).map_err(sdl_error)
 }
 
 #[cfg(test)]
