@@ -23,6 +23,13 @@ Windows and Linux are additional target platforms.
 - Hayes-compatible virtual modem for dialing BBSes over raw TCP or Telnet.
 - Headless boot traces with screen dumps and scripted keyboard input.
 
+## License
+
+The emulator source code and project documentation are available under the
+[MIT License](LICENSE.md). See [third-party notices](THIRD_PARTY.md) for the
+licenses that apply to dependencies, bundled fonts, and other third-party
+material.
+
 ## CPU core
 
 The Z80A runs at 4 MHz on the Kaypro 10. The CPU library advances one clock
