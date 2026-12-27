@@ -90,9 +90,9 @@ starting at zero. The CLI opens the source read-only. Sector writes and
 format changes affect the mounted copy.
 [Kaypro 10 drive geometry and system cylinders](https://www.bitsavers.org/pdf/kaypro/Kaypro_10_Users_Guide_1983.pdf#page=51) · [ST-212 sector geometry](https://community.element14.com/members-area/personalblogs/b/blog/posts/kaypro-10-with-mfm-hard-drive-reader-emulator?pifragment-7298=2)
 
-Use `--save-hard-disk NEWFILE` to export the mounted copy. The emulator
-publishes the destination only after the complete image is written and
-synced. An existing destination is left intact. In a headless test, a
+Use `--save-hard-disk NEWFILE` or the GUI's Winchester **Save as…** to
+export the mounted copy. Both use the same writer, which syncs the
+complete image before publishing it to a new filename. In a headless test, a
 2 MiB process file-size limit caused export to fail without publishing
 the destination. Retrying at the same path without the limit produced a
 complete image that matched the source byte for byte. A disk with

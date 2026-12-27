@@ -44,6 +44,17 @@ impl BlankImage {
     }
 }
 
+/// Export a Winchester image and its sector metadata to a new file.
+pub(crate) fn export_winchester(
+    path: &Path,
+    disk: Option<&winchester::WinchesterDisk>,
+) -> io::Result<()> {
+    let disk = disk.ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "No Winchester image to export")
+    })?;
+    write_new_image(path, |file| disk.write_image(file))
+}
+
 /// Publish a complete image under a new name without touching existing files.
 pub(crate) fn write_new_image(
     path: &Path,

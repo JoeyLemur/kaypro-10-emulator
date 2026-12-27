@@ -100,6 +100,7 @@ impl Encoding {
 }
 
 /// The on-disk address field can differ from the physical drive position.
+#[derive(PartialEq, Eq)]
 pub(super) struct SectorId {
     pub(super) cylinder: u8,
     pub(super) head: u8,
@@ -126,7 +127,7 @@ impl SectorId {
 }
 
 /// An ID can be present on an image even when its data could not be recovered.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SectorData {
     Unavailable,
     Available { deleted: bool, bad_crc: bool },
@@ -335,21 +336,14 @@ impl FloppyDisk {
     /// Test whether the raw layout can retain the disk's current order and marks.
     #[must_use]
     pub fn can_write_raw(&self) -> bool {
+        let normal_data = SectorData::Available {
+            deleted: false,
+            bad_crc: false,
+        };
         self.raw
             && self.tracks.iter().all(|(&(cylinder, head), track)| {
                 track.sectors().iter().enumerate().all(|(ordinal, sector)| {
-                    let expected = raw_id(cylinder, head, ordinal as u8);
-                    sector.id.cylinder == expected.cylinder
-                        && sector.id.head == expected.head
-                        && sector.id.number == expected.number
-                        && sector.id.size_code == expected.size_code
-                        && matches!(
-                            sector.data,
-                            SectorData::Available {
-                                deleted: false,
-                                bad_crc: false
-                            }
-                        )
+                    sector.id == raw_id(cylinder, head, ordinal as u8) && sector.data == normal_data
                 })
             })
     }
@@ -399,15 +393,14 @@ impl FloppyDisk {
         deleted: bool,
     ) {
         let sector = &mut self.tracks.get_mut(&(cylinder, head)).unwrap().sectors[ordinal];
-        self.changed |= self.bytes[sector.range()] != *payload
-            || !matches!(sector.data, SectorData::Available {
-                deleted: was_deleted, bad_crc: false
-            } if was_deleted == deleted);
-        self.bytes[sector.range()].copy_from_slice(payload);
-        sector.data = SectorData::Available {
+        let bytes = &mut self.bytes[sector.range()];
+        let data = SectorData::Available {
             deleted,
             bad_crc: false,
         };
+        self.changed |= bytes != payload || sector.data != data;
+        bytes.copy_from_slice(payload);
+        sector.data = data;
     }
 
     /// Generate the decoded bytes for one revolution, including gaps and CRCs.

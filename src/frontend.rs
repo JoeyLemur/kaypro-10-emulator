@@ -24,6 +24,7 @@ use kayproemu::serial::SerialPort;
 use kayproemu::video::Video;
 
 use crate::Options;
+use crate::image_files::export_winchester;
 use chrome::Chrome;
 use controls::{ExportRecovery, Picker, PickerStatus, QuitAction, Session};
 use preferences::Preferences;
@@ -66,7 +67,7 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         auto_export: options.save_hard_disk.as_deref(),
         chrome: Chrome::default(),
     };
-    controls::report_startup_notices(&window, &notices);
+    controls::report_settings_notices(&window, &notices);
     let error = match run_frames(&window, &mut events, &mut state, Some(canvas), None) {
         Ok(()) => return Ok(()),
         Err(error) => error,
@@ -254,7 +255,7 @@ fn run_frames(
 /// A failed export stays pending until a retry or a successful Save As.
 fn export_on_quit(session: &Session<'_>, destination: &mut Option<&Path>) -> io::Result<()> {
     if let Some(path) = *destination {
-        session.export_winchester(path)?;
+        export_winchester(path, session.winchester())?;
         *destination = None;
     }
     Ok(())
@@ -450,15 +451,15 @@ fn upload_display(texture: &mut Texture<'_>, video: &Video) -> io::Result<()> {
         .map_err(sdl_error)
 }
 
-/// Use distinct labels as well as color for mounted, empty and busy drives.
-fn drive_status(mounted: bool, access: Option<Access>, now: u64) -> (&'static str, Color) {
+/// Return the current activity label and the drive light color.
+fn drive_status(mounted: bool, access: Option<Access>, now: u64) -> (Option<&'static str>, Color) {
     if !mounted {
-        return ("EMPTY", Color::RGB(128, 141, 134));
+        return (None, Color::RGB(128, 141, 134));
     }
     match access.filter(|access| now - access.edge < ACCESS_HOLD_EDGES) {
-        Some(Access { write: true, .. }) => ("WRITE", Color::RGB(250, 183, 109)),
-        Some(_) => ("READ", Color::RGB(143, 235, 174)),
-        None => ("IDLE", Color::RGB(158, 175, 164)),
+        Some(Access { write: true, .. }) => (Some("Writing"), Color::RGB(250, 183, 109)),
+        Some(_) => (Some("Reading"), Color::RGB(143, 235, 174)),
+        None => (None, Color::RGB(158, 175, 164)),
     }
 }
 
@@ -555,19 +556,28 @@ mod tests {
             wait_states: 0,
         };
         activity.observe(transfer);
-        assert_eq!(drive_status(true, activity.floppy, 100).0, "IDLE");
+        assert_eq!(
+            drive_status(true, activity.floppy, 100),
+            (None, Color::RGB(158, 175, 164))
+        );
         transfer.address = 0x13;
         activity.observe(transfer);
-        assert_eq!(drive_status(true, activity.floppy, 200).0, "READ");
+        assert_eq!(drive_status(true, activity.floppy, 200).0, Some("Reading"));
         assert_eq!(
             drive_status(true, activity.floppy, 100 + ACCESS_HOLD_EDGES).0,
-            "IDLE"
+            None
         );
         transfer.operation = BusOperation::IoWrite;
         transfer.address = 0x80;
         transfer.device = BusDevice::Winchester;
         activity.observe(transfer);
-        assert_eq!(drive_status(true, activity.winchester, 200).0, "WRITE");
-        assert_eq!(drive_status(false, activity.winchester, 200).0, "EMPTY");
+        assert_eq!(
+            drive_status(true, activity.winchester, 200).0,
+            Some("Writing")
+        );
+        assert_eq!(
+            drive_status(false, activity.winchester, 200),
+            (None, Color::RGB(128, 141, 134))
+        );
     }
 }

@@ -110,6 +110,10 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo doc --locked --no-deps
 ```
 
+With SDL3 installed, run the full suite with
+`cargo test --locked --features gui -- --include-ignored`. The modem
+tests require permission to bind local loopback TCP sockets.
+
 The headless library cross-builds below were verified from Apple Silicon
 macOS. A rustup-managed toolchain supplies the target standard libraries.
 A native GUI build needs the target platform's linker, SDK, and SDL3.
@@ -146,6 +150,10 @@ The pin tests exercise half-cycle edges, interrupts, and wait states separately.
 | Original monitor `81-302.u42` | The video and floppy trace rows matched their archived baselines. The serial trace matched byte for byte. The `k10hload.td0` reload produced a Winchester that cold-booted to the CP/M 2.2H prompt. |
 | Original Winchester diagnostics | `CHECK` validated all 20,808 sectors with no controller errors. On a separate scratch image, `CHECK` found all 17 sector errors injected by `HDLOC` after export and remount, and `BADLIM` reported three bad allocation blocks. |
 | Universal monitor `81-478.u42` | CP/M 2.2u1 reached its prompt. The unmodified Disk Exerciser completed one pass on A: and B: with zero errors and restored the image byte for byte. |
+
+After the frontend and media cleanup, both monitors booted headlessly
+with their matching Winchester images, ran `DIR`, and returned to `A0>`.
+Each `--save-hard-disk` export matched its scratch input byte for byte.
 
 The model uses generated floppy tracks, fixed Winchester media delays,
 frame-level serial I/O, and digital video timing. The optional Universal

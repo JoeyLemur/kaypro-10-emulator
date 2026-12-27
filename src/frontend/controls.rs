@@ -27,7 +27,7 @@ use super::{
     preferences::Preferences,
     sdl_error,
 };
-use crate::image_files::{BlankImage, write_new_image};
+use crate::image_files::{BlankImage, export_winchester, write_new_image};
 use crate::{BootInput, Options};
 
 /// The running machine, selected files and media staged for the next boot.
@@ -159,14 +159,13 @@ impl<'a> Session<'a> {
     }
 
     /// Switch the live endpoint even if the protocol choice cannot be saved.
-    fn select_modem_mode(&mut self, mode: ModemMode) -> io::Result<()> {
+    fn select_modem_mode(&mut self, mode: ModemMode) {
         if self.modem.mode() == mode {
-            return Ok(());
+            return;
         }
         self.preferences.update(|saved| saved.modem = mode);
         let edge = self.machine.as_ref().map_or(0, Kaypro10::elapsed_edges);
         self.modem.set_mode(mode, edge);
-        Ok(())
     }
 
     fn capture(&self, port: PrinterPort) -> Option<&PrinterCapture> {
@@ -186,7 +185,7 @@ impl<'a> Session<'a> {
             .and(self.stop_capture(PrinterPort::Serial))
     }
 
-    /// Export the mounted Winchester, or the selected image before the first boot.
+    /// Borrow the mounted Winchester, or the selected image before the first boot.
     pub(super) fn winchester(&self) -> Option<&WinchesterDisk> {
         match &self.machine {
             Some(machine) => machine.winchester().disk(),
@@ -198,19 +197,11 @@ impl<'a> Session<'a> {
         self.winchester().is_some_and(WinchesterDisk::has_changes)
     }
 
-    /// Publish a complete image without overwriting an existing host file.
-    pub(super) fn export_winchester(&self, path: &Path) -> io::Result<()> {
-        let disk = self.winchester().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "No Winchester image to export")
-        })?;
-        write_new_image(path, |file| disk.write_image(file))
-    }
-
     /// Adopt the saved copy without remounting the disk or interrupting the guest.
     /// The copy supersedes any Winchester image staged for reset.
     fn save_winchester_as(&mut self, path: PathBuf) -> io::Result<()> {
         let path = std::path::absolute(path)?;
-        self.export_winchester(&path)?;
+        export_winchester(&path, self.winchester())?;
         self.preferences
             .update(|saved| saved.winchester = Some(path.clone()));
         self.winchester_path = Some(path);
@@ -495,7 +486,7 @@ impl Picker {
         };
         if let Some(path) = selected {
             let result = self.apply(session, window, path);
-            report_preference_warnings(session, window);
+            report_settings_notices(window, &session.preferences.take_warnings());
             match result {
                 Ok(status) => return status,
                 Err(error) => report_error(window, error),
@@ -757,12 +748,10 @@ fn configure_modem(session: &mut Session<'_>, window: &Window) -> io::Result<()>
         Some(id) if id == RAW.button_id => session.select_modem_mode(ModemMode::Raw),
         Some(id) if id == TELNET.button_id => session.select_modem_mode(ModemMode::Telnet),
         Some(id) if id == DISABLE.button_id => session.select_modem_mode(ModemMode::Off),
-        Some(id) if id == HANG_UP.button_id => {
-            session.modem.hang_up();
-            Ok(())
-        }
-        _ => Ok(()),
+        Some(id) if id == HANG_UP.button_id => session.modem.hang_up(),
+        _ => {}
     }
+    Ok(())
 }
 
 pub(super) enum QuitAction {
@@ -919,7 +908,7 @@ impl Action {
             }),
             Self::Eject => replace_floppy(session, window, None),
         };
-        report_preference_warnings(session, window);
+        report_settings_notices(window, &session.preferences.take_warnings());
         match result {
             Ok(picker) => picker,
             Err(error) => {
@@ -943,27 +932,8 @@ pub(super) fn report_error(window: &Window, error: io::Error) {
     }
 }
 
-/// A failed settings write does not undo the action or interrupt a quit flow.
-fn report_preference_warnings(session: &mut Session<'_>, window: &Window) {
-    let warnings = session.preferences.take_warnings();
-    if warnings.is_empty() {
-        return;
-    }
-    let message = warnings.join("\n\n");
-    if show_simple_message_box(
-        MessageBoxFlag::WARNING,
-        "Kaypro 10 settings",
-        &message,
-        window,
-    )
-    .is_err()
-    {
-        eprintln!("{message}");
-    }
-}
-
-/// Report recoverable problems with saved paths once the GUI is available.
-pub(super) fn report_startup_notices(window: &Window, notices: &[String]) {
+/// Report recoverable settings problems at startup and after GUI actions.
+pub(super) fn report_settings_notices(window: &Window, notices: &[String]) {
     if notices.is_empty() {
         return;
     }
@@ -1010,7 +980,7 @@ mod tests {
             .select_rom(FileChoice::Character, character.clone())
             .unwrap();
         session.select_winchester(disk).unwrap();
-        session.select_modem_mode(ModemMode::Telnet).unwrap();
+        session.select_modem_mode(ModemMode::Telnet);
         session.reset();
         assert!(session.modem.mode() == ModemMode::Telnet);
         assert!(session.machine.is_some());

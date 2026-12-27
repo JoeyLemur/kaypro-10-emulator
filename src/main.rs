@@ -17,7 +17,7 @@ use kayproemu::serial::SerialPort;
 use kayproemu::video::Video;
 use kayproemu::winchester::WinchesterDisk;
 
-use image_files::BlankImage;
+use image_files::{BlankImage, export_winchester};
 
 const USAGE: &str = "Usage: kayproemu [--boot-rom FILE] [--character-rom FILE] [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--t-states COUNT] [--screen | --gui]
        kayproemu create-floppy NEWFILE
@@ -291,10 +291,10 @@ fn run(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
         trace_boot(&mut machine, options.edge_budget, &mut input, &mut output)?;
     }
     output.flush()?;
-    save_hard_disk(
-        options.save_hard_disk.as_deref(),
-        machine.winchester().disk(),
-    )
+    if let Some(path) = options.save_hard_disk.as_deref() {
+        export_winchester(path, machine.winchester().disk())?;
+    }
+    Ok(())
 }
 
 /// Headless runs do not consume endpoint output; retain counters and bus behavior.
@@ -308,17 +308,6 @@ fn discard_headless_output(machine: &mut Kaypro10) {
         machine.serial_mut().set_transmit_queue_limit(port, Some(0));
     }
     machine.set_parallel_output_retention(false);
-}
-
-/// Export the session's disk to a new file if requested.
-fn save_hard_disk(path: Option<&Path>, disk: Option<&WinchesterDisk>) -> io::Result<()> {
-    if let Some(path) = path {
-        let disk = disk.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "No Winchester image to export")
-        })?;
-        image_files::write_new_image(path, |file| disk.write_image(file))?;
-    }
-    Ok(())
 }
 
 /// Print the visible text cells, with a placeholder for custom glyphs.
@@ -748,12 +737,16 @@ mod tests {
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
 
         let output = directory.path().join("disk.img");
+        let error = export_winchester(&output, None).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(!output.exists());
+
         let disk =
             WinchesterDisk::from_bytes(vec![0x4d; kayproemu::winchester::IMAGE_BYTES]).unwrap();
-        save_hard_disk(Some(&output), Some(&disk)).unwrap();
+        export_winchester(&output, Some(&disk)).unwrap();
         let original = std::fs::read(&output).unwrap();
         assert_eq!(original, disk.as_bytes());
-        assert!(save_hard_disk(Some(&output), Some(&disk)).is_err());
+        assert!(export_winchester(&output, Some(&disk)).is_err());
         assert_eq!(std::fs::read(output).unwrap(), original);
     }
 

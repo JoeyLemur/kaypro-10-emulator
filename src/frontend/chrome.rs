@@ -477,17 +477,16 @@ impl Drive<'_> {
         dpi: f32,
         edge: u64,
     ) -> io::Result<()> {
-        let (state, color) = drive_status(self.mounted, self.access, edge);
-        let busy = matches!(state, "READ" | "WRITE");
-        let detail = match state {
-            "READ" => Cow::Borrowed("Reading"),
-            "WRITE" => Cow::Borrowed("Writing"),
-            _ if self.pending.is_some() => Cow::Borrowed(self.pending.unwrap_or_default()),
-            _ => match self.path {
+        let (activity, color) = drive_status(self.mounted, self.access, edge);
+        let busy = activity.is_some();
+        let detail = if let Some(label) = activity.or(self.pending) {
+            Cow::Borrowed(label)
+        } else {
+            match self.path {
                 Some(path) if self.changed => Cow::Owned(format!("{} *", filename(path))),
                 Some(path) => filename(path),
                 None => Cow::Borrowed("Empty"),
-            },
+            }
         };
         let color = if self.changed && !busy { NOTICE } else { color };
         fill(canvas, FRect::new(x, y - 2.5, 5.0, 5.0), color)?;
@@ -521,8 +520,12 @@ fn draw_footer(
         .machine
         .as_ref()
         .map_or(0, kayproemu::machine::Kaypro10::elapsed_edges);
-    let captures = status.captures.iter().filter(|path| path.is_some()).count();
-    let column = (width - SIDE * 2.0) / if captures == 0 { 2.0 } else { 3.0 };
+    let capture_label = match status.captures {
+        [Some(_), Some(_)] => Some(Cow::Borrowed("Parallel + serial")),
+        [Some(path), None] | [None, Some(path)] => Some(filename(path)),
+        [None, None] => None,
+    };
+    let column = (width - SIDE * 2.0) / if capture_label.is_some() { 3.0 } else { 2.0 };
     let y = top + FOOTER_HEIGHT / 2.0;
     let drives = [
         Drive {
@@ -558,13 +561,8 @@ fn draw_footer(
             edge,
         )?;
     }
-    if captures > 0 {
+    if let Some(detail) = capture_label {
         let x = SIDE + 2.0 * column;
-        let detail = match status.captures {
-            [Some(_), Some(_)] => Cow::Borrowed("Parallel + serial"),
-            [Some(path), None] | [None, Some(path)] => filename(path),
-            [None, None] => Cow::Borrowed(""),
-        };
         fill(canvas, FRect::new(x, y - 2.5, 5.0, 5.0), NOTICE)?;
         text.draw(canvas, "Capture", Style::Control, TEXT, (x + 13.0, y), dpi)?;
         let detail_x = x + 22.0 + text.width("Capture", Style::Control, dpi);
