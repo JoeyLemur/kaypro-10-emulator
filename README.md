@@ -148,13 +148,22 @@ The pin tests exercise half-cycle edges, interrupts, and wait states separately.
 | Universal monitor `81-478.u42` | CP/M 2.2u1 reached its prompt. The unmodified Disk Exerciser completed one pass on A: and B: with zero errors and restored the image byte for byte. |
 
 The model uses generated floppy tracks, fixed Winchester media delays,
-frame-level serial I/O, and digital video timing. Physical bus captures
-are still needed to verify peripheral phase timing, including the Universal
-video gate array. The optional Universal RTC and onboard modem remain
-outside the model. [Original board and reset](docs/board-81-180.md) ·
+frame-level serial I/O, and digital video timing. The optional Universal
+RTC and onboard modem remain outside the model.
+[Original board and reset](docs/board-81-180.md) ·
 [Video timing](docs/video-81-180.md) · [Floppy timing](docs/floppy-81-180.md) ·
 [Serial I/O](docs/serial-81-180.md) · [Winchester diagnostics](docs/diagnostics.md) ·
 [Universal boot and Disk Exerciser](docs/universal-boot.md)
+
+### Future work on physical hardware
+
+Capture a cold boot on a physical Kaypro 10 for each available board
+revision. Record the board revision, monitor ROM, and drive configuration,
+then compare the captures with emulator runs using matching inputs.
+Prioritize reset and ROM banking, video `/WAIT` and transparent RAM access
+on the Universal gate array, floppy DRQ and INTRQ relative to HALT and
+`/NMI`, Winchester seek and sector timing, and serial frame timing.
+Record observed differences alongside the emulator traces.
 
 Keep firmware, disk images and reference scans local unless their terms
 permit redistribution. See [third-party notices](THIRD_PARTY.md).
