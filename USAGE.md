@@ -19,6 +19,48 @@ If you built the standalone GUI executable, launch it with
 `target/release/kayproemu --gui`. Both launch methods use the same saved ROM
 and Winchester selections. [Select ROMs and boot CP/M](docs/sdl3-frontend.md#install-and-start)
 
+## Run the SDL3 frontend on Debian Linux
+
+**Untested procedure.** From a terminal in your desktop session, start the
+Debian GUI build. [Debian build instructions](BUILD.md#debian-linux-gui-build)
+
+```sh
+./target/release/kayproemu --gui
+```
+
+The settings file defaults to `~/.local/share/Kayproemu/Kaypro 10/settings.json`.
+When `XDG_DATA_HOME` is set, SDL uses it as the base directory.
+[SDL preference directory on Linux](https://github.com/libsdl-org/SDL/blob/release-3.2.10/src/filesystem/unix/SDL_sysfilesystem.c#L242-L289)
+
+## Run the SDL3 frontend on Windows
+
+**Untested procedure.** Start the Windows x64 GUI build from PowerShell.
+Keep `SDL3.dll` in the same directory as `kayproemu.exe`.
+[Windows build instructions](BUILD.md#windows-x64-gui-build) · [Windows DLL search order](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-search-order#standard-search-order-for-unpackaged-apps)
+
+```powershell
+.\target\x86_64-pc-windows-msvc\release\kayproemu.exe --gui
+```
+
+The settings file is `%APPDATA%\Kayproemu\Kaypro 10\settings.json`.
+[SDL preference directory on Windows](https://github.com/libsdl-org/SDL/blob/release-3.4.22/src/filesystem/windows/SDL_sysfilesystem.c#L67-L136)
+
+The PowerShell examples below use the same GUI executable. You can also run
+the command-line examples with `.\target\release\kayproemu.exe` if you built
+the default command-line release. [Command-line build instructions](BUILD.md#command-line-release)
+
+## First launch on Debian or Windows
+
+1. Select your ROMs with **Machine → Boot ROM…** and **Machine → Character ROM…**.
+   Use `81-187.u31` as the character ROM with either monitor ROM below.
+2. Choose **Winchester → Select image…** and select an image with CP/M 2.2H
+   for `81-302.u42` or CP/M 2.2u1 for `81-478.u42`.
+3. Leave the floppy drive empty and click **Start** to boot to `A0>`.
+
+The GUI remembers your ROM and Winchester selections. To keep disk changes,
+choose **Save as…** from the drive menu and give the image a new filename.
+[Save and quit](docs/sdl3-frontend.md#save-and-quit)
+
 ## Create blank disk images
 
 Choose **New blank image…** in the **Floppy** or **Winchester** menu, or
@@ -27,6 +69,13 @@ create a file from the command line without loading ROMs.
 ```sh
 target/release/kayproemu create-floppy blank.img
 target/release/kayproemu create-hard-disk blank.hd
+```
+
+In PowerShell, run the same commands with the Windows executable.
+
+```powershell
+.\target\x86_64-pc-windows-msvc\release\kayproemu.exe create-floppy blank.img
+.\target\x86_64-pc-windows-msvc\release\kayproemu.exe create-hard-disk blank.hd
 ```
 
 The commands create raw images at new paths. The 400 KiB floppy is ready
@@ -43,6 +92,14 @@ the Universal board. Both use a 4 KiB character ROM.
 target/release/kayproemu \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31
+```
+
+Use this form in PowerShell.
+
+```powershell
+.\target\x86_64-pc-windows-msvc\release\kayproemu.exe `
+    --boot-rom .\roms\81-302.u42 `
+    --character-rom .\roms\81-187.u31
 ```
 
 The trace runs until its T-state budget expires or the monitor reads an
