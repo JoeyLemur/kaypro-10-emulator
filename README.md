@@ -7,6 +7,22 @@ Windows and Linux are additional target platforms.
 - [Usage](USAGE.md) covers the macOS app, disk images, and headless boot traces.
 - [Build](BUILD.md) covers macOS packaging, tests, and headless cross-builds.
 
+## Features
+
+- 4 MHz Z80A emulation at half-T-state resolution, with Kaypro ROM/RAM
+  banking and 6545 video wait states.
+- Boot CP/M 2.2H with the original `81-302.u42` monitor or CP/M 2.2u1
+  with the Universal `81-478.u42` monitor.
+- Resizable SDL3 display with serial keyboard input, drive activity
+  indicators, and saved ROM and Winchester selections.
+- WD1793 floppy controller with raw, ImageDisk (`.imd`), and TeleDisk
+  (`.td0`) image support. Save floppy changes as raw or ImageDisk.
+- WD1002-HDO Winchester emulation with persistent sector error metadata.
+  Create blank images for either drive and save changes to new files.
+- Parallel and serial printer capture with append and overwrite options.
+- Hayes-compatible virtual modem for dialing BBSes over raw TCP or Telnet.
+- Headless boot traces with screen dumps and scripted keyboard input.
+
 ## CPU core
 
 The Z80A runs at 4 MHz on the Kaypro 10. The CPU library advances one clock
