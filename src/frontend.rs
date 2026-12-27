@@ -102,19 +102,29 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
                 }
             }
         }
+        let mut quit_approved = false;
         if wants_quit {
-            match controls::request_quit(&session, canvas.window(), &mut auto_export) {
-                Ok(QuitAction::Close) => break 'frames,
+            match controls::request_quit(&session, canvas.window(), auto_export.is_some()) {
+                Ok(QuitAction::Close) => quit_approved = true,
                 Ok(QuitAction::Stay) => {}
                 Ok(QuitAction::Save(panel)) => picker = Some(panel),
                 Err(error) => controls::report_error(canvas.window(), error),
             }
         }
-        if let Some(panel) = &picker {
+        if let Some(panel) = picker.take() {
             match panel.complete(&mut session, canvas.window()) {
-                PickerStatus::Pending => {}
-                PickerStatus::Finished => picker = None,
-                PickerStatus::Quit => break 'frames,
+                PickerStatus::Active(panel) => picker = Some(panel),
+                PickerStatus::Finished => {}
+                PickerStatus::Quit => quit_approved = true,
+            }
+        }
+        if quit_approved {
+            let exported = auto_export
+                .take()
+                .map_or(Ok(()), |path| session.export_winchester(path));
+            match exported {
+                Ok(()) => break 'frames,
+                Err(error) => controls::report_error(canvas.window(), error),
             }
         }
 

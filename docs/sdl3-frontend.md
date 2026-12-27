@@ -34,16 +34,22 @@ to quit. [Serial keyboard details](serial-81-180.md)
 Launch with `target/release/kayproemu --gui` to choose media in the window.
 
 - **Boot ROM** opens a file picker for a raw 4 KiB or 8 KiB monitor image.
-- **Character ROM** selects the raw 4 KiB character-generator image.
+- **Char ROM** selects the raw 4 KiB character-generator image.
 - **Winchester** selects a raw 10 MiB Kaypro hard disk image or an emulator
   export with sector metadata. Choose the image that matches the monitor ROM.
-- **Save As** writes the current Winchester to a new file, including any
+- **Save HD** writes the current Winchester to a new file, including any
   sector metadata. The saved copy becomes the selected image immediately and
   is restored on the next launch. This also clears a staged Winchester change.
 - **Mount Floppy** opens a picker for a raw 400 KiB Kaypro image, ImageDisk
   (`.imd`), or TeleDisk (`.td0`). **Eject** removes the current floppy.
   After changing disks at the CP/M prompt, press Control-C so CP/M logs in
-  the new medium before writing to it.
+  the new medium before accessing it.
+- **Save Floppy** writes a new image and keeps the saved copy mounted for this
+  session. Use `.img`, `.raw`, or `.dsk` for a raw Kaypro disk with normal
+  sector marks. Use `.imd` for ImageDisk and TeleDisk sources or to retain
+  deleted sector marks. ImageDisk preserves each track's density, sector
+  order, IDs, sizes, and data marks. A filename without an extension gets the
+  suggested format's extension. [Floppy image formats](floppy-81-180.md)
 - **Start** boots the machine after both ROMs are selected. **Reset** restarts
   a running machine. A pending ROM or Winchester selection takes effect on
   reset and clears emulated RAM. An ordinary reset preserves RAM. With a
@@ -59,14 +65,15 @@ media and lets you select a replacement. `--boot-rom`, `--character-rom`, and
 `--hard-disk` override saved paths for a single launch. Floppy selections are
 per session. [SDL preference path](https://wiki.libsdl.org/SDL3/SDL_GetPrefPath)
 
-Guest writes modify the disk copies in memory. Use a new filename for each
-**Save As**. The source image stays read-only. When closing
-the window or pressing Command-Q with unsaved Winchester changes, choose
-**Save As and Quit**, **Discard and Quit**, or **Cancel**. Canceling the save
-panel or encountering an error leaves the session open. Quit also prompts
-before dropping floppy writes, including when you save the Winchester on exit.
-Ejecting a modified floppy or replacing a modified disk asks whether to discard
-its writes. [SDL3 native save dialog](https://wiki.libsdl.org/SDL3/SDL_ShowSaveFileDialog)
+Guest writes modify the disk copies in memory. Save to a new filename to
+keep the source image intact. Ejecting a modified floppy offers **Save As
+and Eject**, **Discard and Eject**, or **Cancel**. Replacing a modified floppy
+offers the same choices for the outgoing image. Closing the window or pressing
+Command-Q with unsaved disk changes offers **Save As and Quit**,
+**Discard and Quit**, or **Cancel**. If both disks have unsaved changes,
+**Save As and Quit** opens a floppy save panel followed by a Winchester
+save panel. Canceling a panel or encountering a save error leaves the
+session open and the mounted disks available. [SDL3 native save dialog](https://wiki.libsdl.org/SDL3/SDL_ShowSaveFileDialog)
 
 Launching the GUI with `--save-hard-disk NEWFILE` requests an automatic
 Winchester export on quit. If the export fails, the window stays open and you
@@ -137,13 +144,26 @@ byte-for-byte and matched its source scratch image.
 
 To check Winchester writes across a restart, boot CP/M and enter
 `PIP ROUNDTRP.TXT=CON:` at `A0>`. Enter a line of text, press Return, then
-press Control-Z to finish the file. Use **Save As** and quit, or choose
+press Control-Z to finish the file. Use **Save HD** and quit, or choose
 **Save As and Quit** when closing the window. Launch with `--gui` and enter
 `TYPE ROUNDTRP.TXT` to read the contents from the saved image.
 
-On macOS, this check used toolbar **Save As** with `81-302.u42` and
+On macOS, this check used the Winchester toolbar save with `81-302.u42` and
 **Save As and Quit** with `81-478.u42`. Each restart restored the saved copy,
 and `TYPE ROUNDTRP.TXT` displayed the line written before quitting. Tests used
 automated dialog responses to cancel a quit prompt and a save panel before
 saving successfully. Both source images still matched their originals. A
 separate smoke test opened the native Save As dialog.
+
+With CP/M booted from the Winchester and the floppy assigned to `C:`,
+`PIP C:FLOPSAVE.TXT=A:FLOPSAVE.TXT[OV]` copied a text file to the floppy with
+verification. **Save As and Eject** wrote a raw image. After mounting the
+saved image and pressing Control-C, `TYPE C:FLOPSAVE.TXT` read back the
+original text under `81-302.u42`. Canceling the eject prompt or its save
+panel kept the floppy mounted.
+
+Under `81-478.u42`, **Save Floppy** wrote an ImageDisk copy and kept it mounted.
+After more CP/M writes to both drives, **Save As and Quit** saved both images.
+After relaunch and floppy remount, CP/M read both files back. The scratch
+source images matched their originals. The tests used automated dialog
+responses and a separate smoke test opened the native floppy save dialog.

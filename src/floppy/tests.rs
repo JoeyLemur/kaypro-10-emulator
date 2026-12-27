@@ -182,6 +182,10 @@ fn writes_a_deleted_sector_and_honors_the_first_byte_deadline_and_write_protect(
             bad_crc: false
         }
     ));
+    assert!(!disk.can_write_raw());
+    assert!(disk.write_raw(std::io::sink()).is_err());
+    fdc.mark_disk_saved();
+    assert!(!fdc.disk().unwrap().has_changes());
 
     let mut protected = FloppyDisk::from_bytes(vec![0; IMAGE_BYTES]).unwrap();
     protected.set_write_protected(true);

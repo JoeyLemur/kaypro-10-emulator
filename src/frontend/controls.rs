@@ -1,5 +1,6 @@
 //! Native file pickers and media controls for the desktop session.
 
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -25,7 +26,7 @@ use super::{DiskActivity, preferences::Preferences, sdl_error};
 use crate::{BootInput, Options};
 
 pub(super) const HEIGHT: f32 = 91.0;
-pub(super) const MIN_WIDTH: u32 = 904;
+pub(super) const MIN_WIDTH: u32 = 992;
 const TEXT_SIZE: f32 = 1.5;
 const TEXT_CELL: f32 = 8.0 * TEXT_SIZE;
 
@@ -110,27 +111,11 @@ impl<'a> Session<'a> {
     }
 
     /// Publish a complete image without overwriting an existing host file.
-    fn export_winchester(&self, path: &Path) -> io::Result<()> {
+    pub(super) fn export_winchester(&self, path: &Path) -> io::Result<()> {
         let disk = self.winchester().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "No Winchester image to export")
         })?;
-        let directory = path
-            .parent()
-            .filter(|directory| !directory.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let write_image = || -> io::Result<()> {
-            let mut temporary = NamedTempFile::new_in(directory)?;
-            disk.write_image(temporary.as_file_mut())?;
-            temporary.as_file().sync_all()?;
-            temporary.persist_noclobber(path)?;
-            Ok(())
-        };
-        write_image().map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("Could not save {}: {error}", path.display()),
-            )
-        })
+        write_new_image(path, |file| disk.write_image(file))
     }
 
     /// Adopt the saved copy without remounting the disk or interrupting the guest.
@@ -234,12 +219,73 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn floppy_changed(&self) -> bool {
+    /// Access the mounted floppy or the image waiting for timed insertion.
+    fn floppy(&self) -> Option<&FloppyDisk> {
         self.machine
             .as_ref()
             .and_then(|machine| machine.floppy().disk())
-            .is_some_and(FloppyDisk::has_changes)
+            .or(self.input.floppy.as_ref())
     }
+
+    fn floppy_changed(&self) -> bool {
+        self.floppy().is_some_and(FloppyDisk::has_changes)
+    }
+
+    /// Save to a new file and keep the drive and its current command intact.
+    fn save_floppy_as(&mut self, path: PathBuf) -> io::Result<()> {
+        let disk = self.floppy().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "No floppy image to export")
+        })?;
+        let mut path = std::path::absolute(path)?;
+        if path.extension().is_none() {
+            path.set_extension(if disk.can_write_raw() { "img" } else { "imd" });
+        }
+        let extension = path.extension().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose a floppy image filename",
+            )
+        })?;
+        if extension.eq_ignore_ascii_case("imd") {
+            write_new_image(&path, |file| disk.write_imd(file))?;
+        } else if ["img", "raw", "dsk"]
+            .iter()
+            .any(|ext| extension.eq_ignore_ascii_case(ext))
+        {
+            write_new_image(&path, |file| disk.write_raw(file))?;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose .imd for ImageDisk or .img, .raw, or .dsk for raw Kaypro media",
+            ));
+        }
+        self.floppy_path = Some(path);
+        if let Some(machine) = &mut self.machine {
+            machine.mark_floppy_saved();
+        }
+        Ok(())
+    }
+}
+
+/// Publish a complete image under a new name without touching existing files.
+fn write_new_image(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let write_image = || -> io::Result<()> {
+        let mut temporary = NamedTempFile::new_in(directory)?;
+        write(temporary.as_file_mut())?;
+        temporary.as_file().sync_all()?;
+        temporary.persist_noclobber(path)?;
+        Ok(())
+    };
+    write_image().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("Could not save {}: {error}", path.display()),
+        )
+    })
 }
 
 /// Recover from unavailable saved media. Explicit CLI paths still report a
@@ -263,13 +309,25 @@ fn load_selected<T>(
     }
 }
 
-#[derive(Clone, Copy)]
 enum FileChoice {
     Monitor,
     Character,
     Floppy,
     Winchester,
-    SaveWinchester { quit: bool },
+    SaveWinchester {
+        quit: bool,
+    },
+    SaveFloppy {
+        default_name: &'static str,
+        after: AfterFloppySave,
+    },
+}
+
+/// The action to perform once the floppy copy has been written successfully.
+enum AfterFloppySave {
+    KeepMounted,
+    Replace(Option<(PathBuf, FloppyDisk)>),
+    Quit { save_winchester: bool },
 }
 
 type FileResult = Result<Vec<PathBuf>, DialogError>;
@@ -282,7 +340,7 @@ pub(super) struct Picker {
 }
 
 pub(super) enum PickerStatus {
-    Pending,
+    Active(Picker),
     Finished,
     Quit,
 }
@@ -293,7 +351,7 @@ impl Picker {
             name: "All files",
             pattern: "*",
         };
-        let image_filter = match choice {
+        let image_filter = match &choice {
             FileChoice::Floppy => Some(DialogFileFilter {
                 name: "Floppy images",
                 pattern: "img;imd;td0;dsk;raw",
@@ -309,13 +367,13 @@ impl Picker {
         let callback: DialogCallback = Box::new(move |files, _| {
             let _ = sender.send(files);
         });
-        if matches!(choice, FileChoice::SaveWinchester { .. }) {
-            show_save_file_dialog(
-                &filters,
-                Some(Path::new("kaypro-copy.hd")),
-                window,
-                callback,
-            )
+        let save_name = match &choice {
+            FileChoice::SaveWinchester { .. } => Some("kaypro-copy.hd"),
+            FileChoice::SaveFloppy { default_name, .. } => Some(*default_name),
+            _ => None,
+        };
+        if let Some(name) = save_name {
+            show_save_file_dialog(&filters, Some(Path::new(name)), window, callback)
         } else {
             show_open_file_dialog(&filters, None::<&Path>, false, window, callback)
         }
@@ -323,11 +381,31 @@ impl Picker {
         Ok(Self { choice, result })
     }
 
-    /// Apply the panel's selection and resume quitting only after a successful save.
-    pub(super) fn complete(&self, session: &mut Session<'_>, window: &Window) -> PickerStatus {
+    /// Suggest a format that can store the current floppy without losing marks.
+    fn save_floppy(
+        session: &Session<'_>,
+        window: &Window,
+        after: AfterFloppySave,
+    ) -> io::Result<Self> {
+        let default_name = if session.floppy().is_some_and(FloppyDisk::can_write_raw) {
+            "kaypro-floppy.img"
+        } else {
+            "kaypro-floppy.imd"
+        };
+        Self::open(
+            window,
+            FileChoice::SaveFloppy {
+                default_name,
+                after,
+            },
+        )
+    }
+
+    /// Apply the selection and follow up only after a successful save.
+    pub(super) fn complete(self, session: &mut Session<'_>, window: &Window) -> PickerStatus {
         let result = match self.result.try_recv() {
             Ok(result) => result,
-            Err(TryRecvError::Empty) => return PickerStatus::Pending,
+            Err(TryRecvError::Empty) => return PickerStatus::Active(self),
             Err(TryRecvError::Disconnected) => return PickerStatus::Finished,
         };
         let selected = match result {
@@ -340,42 +418,99 @@ impl Picker {
         };
         if let Some(path) = selected {
             match self.apply(session, window, path) {
-                Ok(()) if matches!(self.choice, FileChoice::SaveWinchester { quit: true }) => {
-                    return PickerStatus::Quit;
-                }
-                Ok(()) => {}
+                Ok(status) => return status,
                 Err(error) => report_error(window, error),
             }
         }
         PickerStatus::Finished
     }
 
-    fn apply(&self, session: &mut Session<'_>, window: &Window, path: PathBuf) -> io::Result<()> {
+    fn apply(
+        self,
+        session: &mut Session<'_>,
+        window: &Window,
+        path: PathBuf,
+    ) -> io::Result<PickerStatus> {
         match self.choice {
             FileChoice::Floppy => {
                 let disk = FloppyDisk::load(&path)?;
-                if can_remove_floppy(session, window)? {
-                    session.set_floppy(Some((path, disk)));
+                if let Some(panel) = replace_floppy(session, window, Some((path, disk)))? {
+                    return Ok(PickerStatus::Active(panel));
                 }
             }
             FileChoice::Winchester => session.select_winchester(path)?,
-            FileChoice::SaveWinchester { .. } => session.save_winchester_as(path)?,
-            _ => session.select_rom(self.choice, path)?,
+            FileChoice::SaveWinchester { quit } => {
+                session.save_winchester_as(path)?;
+                if quit {
+                    return Ok(PickerStatus::Quit);
+                }
+            }
+            FileChoice::SaveFloppy { after, .. } => {
+                session.save_floppy_as(path)?;
+                match after {
+                    AfterFloppySave::KeepMounted => {}
+                    AfterFloppySave::Replace(replacement) => session.set_floppy(replacement),
+                    AfterFloppySave::Quit {
+                        save_winchester: false,
+                    } => return Ok(PickerStatus::Quit),
+                    AfterFloppySave::Quit {
+                        save_winchester: true,
+                    } => {
+                        let panel = Self::open(window, FileChoice::SaveWinchester { quit: true })?;
+                        return Ok(PickerStatus::Active(panel));
+                    }
+                }
+            }
+            choice @ (FileChoice::Monitor | FileChoice::Character) => {
+                session.select_rom(choice, path)?
+            }
         }
-        Ok(())
+        Ok(PickerStatus::Finished)
     }
 }
 
-/// Confirm only when the mounted image contains changes made by the guest.
-fn can_remove_floppy(session: &Session<'_>, window: &Window) -> io::Result<bool> {
-    if !session.floppy_changed() {
-        return Ok(true);
+/// Eject or replace a floppy once the user resolves any unsaved guest writes.
+fn replace_floppy(
+    session: &mut Session<'_>,
+    window: &Window,
+    replacement: Option<(PathBuf, FloppyDisk)>,
+) -> io::Result<Option<Picker>> {
+    if session.floppy_changed() {
+        let (message, save, discard) = if replacement.is_some() {
+            (
+                "Save the floppy to a new image before replacing it?",
+                "Save As and Replace",
+                "Discard and Replace",
+            )
+        } else {
+            (
+                "Save the floppy to a new image before ejecting it?",
+                "Save As and Eject",
+                "Discard and Eject",
+            )
+        };
+        let buttons = [
+            CANCEL,
+            ButtonData {
+                text: discard,
+                ..DISCARD_AND_QUIT
+            },
+            ButtonData {
+                text: save,
+                ..SAVE_AND_QUIT
+            },
+        ];
+        match prompt(window, "Floppy has unsaved changes", message, &buttons)? {
+            Some(id) if id == SAVE_AND_QUIT.button_id => {
+                return Picker::save_floppy(session, window, AfterFloppySave::Replace(replacement))
+                    .map(Some);
+            }
+            Some(id) if id == DISCARD_AND_QUIT.button_id => {}
+            _ => return Ok(None),
+        }
     }
-    confirm_discard(
-        window,
-        "Floppy has unsaved changes",
-        "Removing the floppy discards the writes made during this session.",
-    )
+    session.set_floppy(replacement);
+    Ok(None)
 }
 
 /// Only a reset that replaces a modified Winchester needs confirmation.
@@ -444,49 +579,49 @@ pub(super) enum QuitAction {
     Close,
 }
 
-/// Resolve unsaved media before closing. A failed command-line export leaves
-/// the session open so the next quit can use the interactive save flow.
+/// Resolve unsaved media before closing. A requested automatic Winchester
+/// export runs after the user accepts quitting or completes the save panels.
 pub(super) fn request_quit(
     session: &Session<'_>,
     window: &Window,
-    auto_export: &mut Option<&Path>,
+    auto_export: bool,
 ) -> io::Result<QuitAction> {
     let floppy_changed = session.floppy_changed();
-    if session.winchester_changed() && auto_export.is_none() {
-        let message = if floppy_changed {
-            "The Winchester and floppy have unsaved changes. Saving the Winchester and quitting will discard the floppy changes."
-        } else {
+    let winchester_changed = session.winchester_changed() && !auto_export;
+    let message = match (floppy_changed, winchester_changed) {
+        (true, true) => {
+            "The floppy and Winchester have unsaved changes. Save both to new images before quitting?"
+        }
+        (true, false) => "The floppy has unsaved changes. Save it to a new image before quitting?",
+        (false, true) => {
             "The Winchester has unsaved changes. Save it to a new image before quitting?"
-        };
-        let choice = prompt(
-            window,
-            "Unsaved disk changes",
-            message,
-            &[CANCEL, DISCARD_AND_QUIT, SAVE_AND_QUIT],
-        )?;
-        return Ok(match choice {
-            Some(id) if id == SAVE_AND_QUIT.button_id => QuitAction::Save(Picker::open(
-                window,
-                FileChoice::SaveWinchester { quit: true },
-            )?),
-            Some(id) if id == DISCARD_AND_QUIT.button_id => QuitAction::Close,
-            _ => QuitAction::Stay,
-        });
-    }
-    if floppy_changed
-        && prompt(
-            window,
-            "Floppy has unsaved changes",
-            "Quitting discards the writes made to the floppy during this session.",
-            &[CANCEL, DISCARD_AND_QUIT],
-        )? != Some(DISCARD_AND_QUIT.button_id)
-    {
-        return Ok(QuitAction::Stay);
-    }
-    if let Some(path) = auto_export.take() {
-        session.export_winchester(path)?;
-    }
-    Ok(QuitAction::Close)
+        }
+        (false, false) => return Ok(QuitAction::Close),
+    };
+    let choice = prompt(
+        window,
+        "Unsaved disk changes",
+        message,
+        &[CANCEL, DISCARD_AND_QUIT, SAVE_AND_QUIT],
+    )?;
+    Ok(match choice {
+        Some(id) if id == SAVE_AND_QUIT.button_id => {
+            let panel = if floppy_changed {
+                Picker::save_floppy(
+                    session,
+                    window,
+                    AfterFloppySave::Quit {
+                        save_winchester: winchester_changed,
+                    },
+                )?
+            } else {
+                Picker::open(window, FileChoice::SaveWinchester { quit: true })?
+            };
+            QuitAction::Save(panel)
+        }
+        Some(id) if id == DISCARD_AND_QUIT.button_id => QuitAction::Close,
+        _ => QuitAction::Stay,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -495,17 +630,19 @@ pub(super) enum Action {
     Character,
     MountFloppy,
     Eject,
+    SaveFloppy,
     Winchester,
     SaveWinchester,
     Reset,
 }
 
 impl Action {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Monitor,
         Self::Character,
         Self::MountFloppy,
         Self::Eject,
+        Self::SaveFloppy,
         Self::Winchester,
         Self::SaveWinchester,
         Self::Reset,
@@ -513,12 +650,13 @@ impl Action {
 
     fn button(self, width: f32) -> FRect {
         let (x, w) = match self {
-            Self::Monitor => (18.0, 112.0),
-            Self::Character => (138.0, 157.0),
-            Self::MountFloppy => (303.0, 157.0),
-            Self::Eject => (468.0, 76.0),
-            Self::Winchester => (552.0, 136.0),
-            Self::SaveWinchester => (696.0, 100.0),
+            Self::Monitor => (18.0, 108.0),
+            Self::Character => (134.0, 108.0),
+            Self::MountFloppy => (250.0, 156.0),
+            Self::Eject => (414.0, 72.0),
+            Self::SaveFloppy => (494.0, 144.0),
+            Self::Winchester => (646.0, 132.0),
+            Self::SaveWinchester => (786.0, 96.0),
             Self::Reset => (width - 98.0, 80.0),
         };
         FRect::new(x, 12.0, w, 30.0)
@@ -527,6 +665,7 @@ impl Action {
     fn enabled(self, session: &Session<'_>) -> bool {
         match self {
             Self::Eject => session.floppy_path.is_some(),
+            Self::SaveFloppy => session.floppy().is_some(),
             Self::SaveWinchester => session.winchester().is_some(),
             Self::Reset => session.monitor.is_some() && session.character.is_some(),
             _ => true,
@@ -557,6 +696,9 @@ impl Action {
             Self::Monitor => Picker::open(window, FileChoice::Monitor).map(Some),
             Self::Character => Picker::open(window, FileChoice::Character).map(Some),
             Self::MountFloppy => Picker::open(window, FileChoice::Floppy).map(Some),
+            Self::SaveFloppy => {
+                Picker::save_floppy(session, window, AfterFloppySave::KeepMounted).map(Some)
+            }
             Self::Winchester => Picker::open(window, FileChoice::Winchester).map(Some),
             Self::SaveWinchester => {
                 Picker::open(window, FileChoice::SaveWinchester { quit: false }).map(Some)
@@ -567,12 +709,7 @@ impl Action {
                 }
                 None
             }),
-            Self::Eject => can_remove_floppy(session, window).map(|confirmed| {
-                if confirmed {
-                    session.set_floppy(None);
-                }
-                None
-            }),
+            Self::Eject => replace_floppy(session, window, None),
         };
         match result {
             Ok(picker) => picker,
@@ -636,11 +773,12 @@ pub(super) fn draw_toolbar(
         let enabled = action.enabled(session);
         let (label, fill) = match action {
             Action::Monitor => ("Boot ROM", Color::RGB(51, 60, 56)),
-            Action::Character => ("Character ROM", Color::RGB(51, 60, 56)),
+            Action::Character => ("Char ROM", Color::RGB(51, 60, 56)),
             Action::MountFloppy => ("Mount Floppy", Color::RGB(51, 60, 56)),
             Action::Eject => ("Eject", Color::RGB(51, 60, 56)),
+            Action::SaveFloppy => ("Save Floppy", Color::RGB(51, 60, 56)),
             Action::Winchester => ("Winchester", Color::RGB(51, 60, 56)),
-            Action::SaveWinchester => ("Save As", Color::RGB(51, 60, 56)),
+            Action::SaveWinchester => ("Save HD", Color::RGB(51, 60, 56)),
             Action::Reset if session.machine.is_some() => ("Reset", Color::RGB(42, 83, 55)),
             Action::Reset => ("Start", Color::RGB(42, 83, 55)),
         };
@@ -701,8 +839,12 @@ pub(super) fn draw_toolbar(
         }
     } else if session.rom_pending {
         "Reset to apply the selected ROMs."
+    } else if session.winchester_changed() && session.floppy_changed() {
+        "Floppy and Winchester have unsaved changes."
     } else if session.winchester_changed() {
         "Winchester has unsaved changes."
+    } else if session.floppy_changed() {
+        "Floppy has unsaved changes."
     } else if session.input.floppy.is_some() && session.machine.is_some() {
         "Floppy insertion scheduled."
     } else {

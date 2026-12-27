@@ -13,9 +13,9 @@ cargo run --release --locked --features gui -- --gui
 
 Choose the boot ROM, character ROM, and Winchester image in the toolbar,
 then click **Start**. The GUI remembers these selections between launches.
-Use **Save As** to save the Winchester to a new image and use that copy on
-the next launch. The toolbar also mounts and ejects floppies and resets the
-machine.
+Use **Save HD** to save the Winchester to a new image and use that copy on
+the next launch. Use **Save Floppy** to save a diskette to a new image. The
+toolbar also mounts and ejects floppies and resets the machine.
 Resize the high-DPI window to scale the 6545 display. The bottom status
 bar shows reads and writes for the floppy and Winchester. The
 [SDL3 frontend guide](docs/sdl3-frontend.md) covers both monitor ROMs,

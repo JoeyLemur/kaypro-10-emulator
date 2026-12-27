@@ -171,6 +171,13 @@ impl Wd1793 {
         self.disk.as_ref()
     }
 
+    /// Acknowledge a host save without interrupting a floppy command.
+    pub(crate) fn mark_disk_saved(&mut self) {
+        if let Some(disk) = &mut self.disk {
+            disk.mark_saved();
+        }
+    }
+
     /// Return the current DRQ output.
     #[must_use]
     pub fn drq(&self) -> bool {

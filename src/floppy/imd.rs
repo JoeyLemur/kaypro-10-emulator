@@ -1,9 +1,75 @@
-//! ImageDisk's track and sector records, decoded from Dunfield's public-domain specification.
+//! ImageDisk track and sector records from Dunfield's public-domain specification.
 
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, Read};
+use std::io::{self, BufRead, Read, Write};
 
 use super::disk::{Encoding, FloppyDisk, Sector, SectorData, SectorId, Track, invalid_image};
+
+/// Export controller-visible tracks using the Kaypro's 250 kbps modes.
+pub(super) fn write(
+    mut output: impl Write,
+    disk: &FloppyDisk,
+    tracks: &BTreeMap<(u8, u8), Track>,
+) -> io::Result<()> {
+    // Use a fixed timestamp so repeated saves of the same media match.
+    output.write_all(b"IMD 1.18: 01/01/1970 00:00:00\r\nKayproemu export\r\n\x1a")?;
+    for (&(cylinder, head), track) in tracks {
+        let sectors = track.sectors();
+        let count = u8::try_from(sectors.len()).expect("image track count fits in a byte");
+        let mode = match track.encoding {
+            Encoding::Fm => 2,
+            Encoding::Mfm => 5,
+        };
+        let first_size = sectors.first().map_or(0, |sector| sector.id.size_code);
+        let mixed_sizes = sectors
+            .iter()
+            .any(|sector| sector.id.size_code != first_size);
+        let size_code = if mixed_sizes { 0xff } else { first_size };
+        let cylinder_map = sectors.iter().any(|sector| sector.id.cylinder != cylinder);
+        let head_map = sectors.iter().any(|sector| sector.id.head != head);
+        let head_flags = head | (u8::from(cylinder_map) << 7) | (u8::from(head_map) << 6);
+        output.write_all(&[mode, cylinder, head_flags, count, size_code])?;
+        output.write_all(
+            &sectors
+                .iter()
+                .map(|sector| sector.id.number)
+                .collect::<Vec<_>>(),
+        )?;
+        if cylinder_map {
+            output.write_all(
+                &sectors
+                    .iter()
+                    .map(|sector| sector.id.cylinder)
+                    .collect::<Vec<_>>(),
+            )?;
+        }
+        if head_map {
+            output.write_all(
+                &sectors
+                    .iter()
+                    .map(|sector| sector.id.head)
+                    .collect::<Vec<_>>(),
+            )?;
+        }
+        if mixed_sizes {
+            for sector in sectors {
+                output.write_all(&(sector.id.len() as u16).to_le_bytes())?;
+            }
+        }
+        for sector in sectors {
+            match sector.data {
+                SectorData::Unavailable => output.write_all(&[0])?,
+                SectorData::Available { deleted, bad_crc } => {
+                    // Odd record types store literal payloads.
+                    let kind = 1 + 2 * u8::from(deleted) + 4 * u8::from(bad_crc);
+                    output.write_all(&[kind])?;
+                    output.write_all(disk.payload(sector))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Read the ASCII preamble and then consume complete tracks to EOF.
 pub(super) fn read(mut input: impl BufRead) -> io::Result<FloppyDisk> {
@@ -208,6 +274,31 @@ mod tests {
             assert_eq!(bad_crc, kind >= 5);
             assert_eq!(disk.payload(sector), &[kind as u8; 128]);
         }
+    }
+
+    #[test]
+    fn export_preserves_writes_and_controller_visible_track_fields() {
+        let mut image = b"IMD 1.18: 01/01/2000 00:00:00\r\n\x1a".to_vec();
+        // Out-of-order IDs with cylinder, head and size maps on side one.
+        image.extend([5, 4, 0xc1, 3, 0xff]);
+        image.extend([7, 1, 4, 4, 20, 4, 0, 3, 1]);
+        image.extend([128, 0, 0, 1, 0, 2]);
+        image.extend([0, 4, 0x33, 6, 0xc9]);
+        image.extend([2, 5, 0, 1, 0, 3, 8, 0x17]);
+        let mut disk = FloppyDisk::from_imd(&image).unwrap();
+        disk.write_sector(4, 1, 1, &[0xa5; 256], true);
+
+        let mut saved = Vec::new();
+        disk.write_imd(&mut saved).unwrap();
+        let remounted = FloppyDisk::from_imd(&saved).unwrap();
+        assert_eq!(remounted.as_bytes(), disk.as_bytes());
+        for (cylinder, head) in [(4, 1), (5, 0)] {
+            assert_eq!(
+                remounted.read_track(remounted.track(cylinder, head).unwrap()),
+                disk.read_track(disk.track(cylinder, head).unwrap()),
+            );
+        }
+        assert!(!remounted.has_changes());
     }
 
     #[test]

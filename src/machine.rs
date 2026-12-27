@@ -233,6 +233,11 @@ impl Kaypro10 {
         self.floppy.eject_disk()
     }
 
+    /// Acknowledge a successful host save of the mounted floppy.
+    pub fn mark_floppy_saved(&mut self) {
+        self.floppy.mark_disk_saved();
+    }
+
     /// Inspect the controller's registers, request lines, and mounted disk.
     #[must_use]
     pub fn floppy(&self) -> &Wd1793 {

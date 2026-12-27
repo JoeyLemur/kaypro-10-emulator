@@ -41,6 +41,12 @@ to access a data diskette after a Winchester boot.
 | ImageDisk (`.imd`, case-insensitive) | Single- or double-sided images. The loader preserves track density, sector order, mapped cylinder and head IDs, and sector sizes from 128 to 1,024 bytes. It decodes literal and fill-compressed sectors and retains unavailable, deleted, and bad-CRC flags. |
 | Raw Kaypro MFM | Exactly 409,600 bytes. Store ten 512-byte sectors per head across 40 cylinders and two heads in cylinder, head, then ascending sector-ID order. Head 0 uses IDs 0–9 and head 1 uses IDs 10–19. The on-disk ID side byte is zero on both heads. |
 
+The GUI can save a floppy to a new raw or ImageDisk file. Raw output keeps
+the original raw layout and requires normal data marks on all sectors.
+ImageDisk output keeps the emulated FM/MFM density, rotational sector order,
+mapped IDs, sizes, and unavailable, deleted, and bad-CRC flags. Use `.imd`
+when saving a mounted TeleDisk image. [Saving from the GUI](sdl3-frontend.md)
+
 ImageDisk modes 2 and 5 use the drive's 250 kbps reference rate. Modes
 1 and 4 use the same byte timing, as for a 300 kbps capture of 250 kbps
 media on a 360 RPM drive. Mixed sector sizes use the optional size map.
@@ -110,8 +116,10 @@ rm "$disk"
 At 25 million T-states with the same synthetic image, the monitor also
 completes a 512-byte Read Sector from RAM-resident code, with status
 `$00` at edge 44,472,954. Encoding the same image as an IMD with the same
-sector order reproduces both traces byte-for-byte. With no image, the
-first Restore follows the same sequence. The drive emits no index pulse,
+sector order reproduces both traces byte-for-byte. The `k10hload.td0` image
+and its ImageDisk export also produced identical traces through 25 million
+T-states. With no image, the first Restore follows the same sequence. The
+drive emits no index pulse,
 so the monitor times out its index poll and reads Winchester status at
 port `$87` and edge 45,593,972.
 [Winchester initialization trace](winchester-81-180.md#monitor-boot-verification)

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
 use std::ops::Range;
 use std::path::Path;
 
@@ -185,6 +185,11 @@ impl Track {
     pub(super) fn sector(&self, ordinal: usize) -> &Sector {
         &self.sectors[ordinal]
     }
+
+    /// Borrow the sectors in the order their IDs pass the drive head.
+    pub(super) fn sectors(&self) -> &[Sector] {
+        &self.sectors
+    }
 }
 
 /// A mounted sector image, with track order and address fields available to the controller.
@@ -308,10 +313,46 @@ impl FloppyDisk {
         &self.bytes
     }
 
-    /// Return whether a guest write changed the payload or sector metadata.
+    /// Test whether the guest changed a payload or sector mark since load or save.
     #[must_use]
     pub fn has_changes(&self) -> bool {
         self.changed
+    }
+
+    /// Acknowledge a successful save without changing the mounted disk layout.
+    pub(super) fn mark_saved(&mut self) {
+        self.changed = false;
+    }
+
+    /// Test whether the raw layout can retain the disk's current sector marks.
+    #[must_use]
+    pub fn can_write_raw(&self) -> bool {
+        self.raw
+            && self.tracks.values().flat_map(Track::sectors).all(|sector| {
+                matches!(
+                    sector.data,
+                    SectorData::Available {
+                        deleted: false,
+                        bad_crc: false
+                    }
+                )
+            })
+    }
+
+    /// Export a raw Kaypro image when the layout and marks can be represented.
+    pub fn write_raw(&self, mut output: impl Write) -> io::Result<()> {
+        if !self.can_write_raw() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Use an .imd filename to preserve this floppy's sector layout and marks",
+            ));
+        }
+        output.write_all(&self.bytes)
+    }
+
+    /// Export the mounted tracks as ImageDisk, including IDs and sector marks.
+    pub fn write_imd(&self, output: impl Write) -> io::Result<()> {
+        imd::write(output, self, &self.tracks)
     }
 
     /// Set the emulated write-protect tab.
