@@ -1,0 +1,82 @@
+# Kayproemu usage
+
+Run the shell commands from the repository root after building the app or
+command-line executable. [Build instructions](BUILD.md)
+
+## Run the SDL3 frontend on macOS
+
+Open `target/macos/Kaypro 10.app` in Finder, or launch it from Terminal.
+
+```sh
+open "target/macos/Kaypro 10.app"
+```
+
+For daily use, move **Kaypro 10.app** to Applications in Finder. To pin it,
+Control-click the running app's Dock icon and choose **Options → Keep in
+Dock**.
+
+If you built the standalone GUI executable, launch it with
+`target/release/kayproemu --gui`. Both launch methods use the same saved ROM
+and Winchester selections. [Select ROMs and boot CP/M](docs/sdl3-frontend.md#install-and-start)
+
+## Create blank disk images
+
+Choose **New blank image…** in the **Floppy** or **Winchester** menu, or
+create a file from the command line without loading ROMs.
+
+```sh
+target/release/kayproemu create-floppy blank.img
+target/release/kayproemu create-hard-disk blank.hd
+```
+
+The commands create raw images at new paths. The 400 KiB floppy is ready
+to use as a CP/M data disk. The 10,653,696-byte Winchester needs a system
+installation for booting. [CP/M Winchester reload](docs/cpm-boot.md)
+
+## Run the headless boot trace
+
+Choose both raw ROM images at launch. A 4 KiB boot image selects the
+original 81-180 board. An 8 KiB boot image such as `81-478.u42` selects
+the Universal board. Both use a 4 KiB character ROM.
+
+```sh
+target/release/kayproemu \
+  --boot-rom roms/81-302.u42 \
+  --character-rom roms/81-187.u31
+```
+
+The trace runs until its T-state budget expires or the monitor reads an
+unmodeled peripheral. The supplied ROMs initialize the 6545 at 80×25
+characters and clear both video RAM planes. The headless video model
+provides a digital raster and counts the external wait states.
+Headless runs discard serial and parallel printer payloads while preserving
+the bus trace and serial frame counts.
+[Video notes](docs/video-81-180.md) · [Captured boot trace](docs/traces/81-302-video.csv)
+
+The WD1793 serves one floppy drive and sends DRQ and INTRQ through the
+Z80's HALT-gated NMI circuit. Use `--floppy FILE` to mount TeleDisk (`.td0`),
+ImageDisk (`.imd`), or raw 400 KiB double-sided Kaypro media. Use
+`--t-states 21832000` with the synthetic image described in the floppy notes
+to trace the monitor through Read Address.
+[Floppy notes](docs/floppy-81-180.md) · [Floppy initialization trace](docs/traces/81-302-floppy.csv)
+
+Use `--hard-disk FILE` to mount a raw or metadata-bearing Kaypro 10
+Winchester image. The WD1002-HDO serves the monitor through the buffered
+task file at ports `$80–$87`. The Winchester notes include the raw geometry and a
+reproducible monitor run with a synthetic disk.
+[Winchester notes](docs/winchester-81-180.md) · [Winchester initialization trace](docs/traces/81-302-winchester.csv)
+
+The two Z80 SIOs provide asynchronous serial I/O and the J5 keyboard
+interface. Use `--keyboard-byte HEX` to queue a keyboard byte in a headless
+run. Repeat the option for additional bytes. Use `--keyboard-at COUNT`
+to schedule subsequent bytes at a particular T-state after reset.
+Use `--expansion-clock HZ` to override the SIO2 channel B clock.
+[Serial notes](docs/serial-81-180.md) · [Serial initialization trace](docs/traces/81-302-serial.csv)
+
+The Kaypro 10 CP/M 2.2H System Load disk boots from `disks/k10hload.td0`.
+The [CP/M boot procedure](docs/cpm-boot.md) shows how to reload a scratch
+Winchester and reach `A0>` using `--screen`.
+Use the [diagnostic floppy procedure](docs/diagnostics.md) to mount
+`k10hdiag.img` as C: after the Winchester boots.
+Use the [Universal monitor procedure](docs/universal-boot.md) to boot
+CP/M 2.2u1 and run the Disk Exerciser.

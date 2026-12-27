@@ -2,24 +2,8 @@
 
 ## Install and start
 
-From the repository root, run these commands with Rust, Python 3, and
-Homebrew installed. The packager uses the macOS command-line developer
-tools and builds for the native Rust architecture.
-
-```sh
-brew install sdl3 pkgconf
-python3 scripts/package-macos.py
-```
-
-In Finder, move **Kaypro 10.app** from `target/macos/` to Applications,
-then double-click it. To pin it, Control-click the running app's Dock icon
-and choose **Options → Keep in Dock**. The bundle includes SDL3 and uses ad
-hoc signing for local use. You can pass a new `.app` path to the packager
-when building another copy.
-
-For a Terminal launch from the repository, use
-`cargo run --release --locked --features gui -- --gui`. Both launch methods
-use the same settings file.
+Build the app and open it from Finder, the Dock, or Terminal.
+[macOS build instructions](../BUILD.md#macos-app-bundle) · [Launch instructions](../USAGE.md#run-the-sdl3-frontend-on-macos)
 
 On first launch, select the ROMs and disk images you have on the Mac.
 
@@ -77,7 +61,7 @@ After swapping a floppy at the CP/M prompt, press Control-C to log in the
 new disk. If CP/M booted from the Winchester, use `DIR C:` to list the
 floppy. **Reset** preserves guest RAM. **Apply reset** applies a staged ROM
 or Winchester change and clears RAM.
-[Floppy formats](floppy-81-180.md#supported-disk-images) · [Create images from the command line](../README.md#create-blank-disk-images)
+[Floppy formats](floppy-81-180.md#supported-disk-images) · [Create images from the command line](../USAGE.md#create-blank-disk-images)
 
 ## Save and quit
 
