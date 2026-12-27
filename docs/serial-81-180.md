@@ -67,6 +67,12 @@ boundaries. Incoming TCP bytes still pass through the SIO's guest-programmed
 serial timing.
 [Printer capture controls](sdl3-frontend.md#capture-printer-output) · [TCP modem](virtual-modem.md)
 
+Host endpoints can limit the number of completed transmit frames retained
+per port. The GUI sets a limit for the modem so a guest that ignores CTS
+cannot accumulate an unbounded backlog. The endpoint is notified on
+overflow. Guest shift timing and transmitted-frame counters retain their
+normal behavior.
+
 The CLI accepts repeatable
 `--keyboard-byte HEX` options. Queued input waits for the receiver to be
 enabled, then arrives at the programmed frame boundaries. By default the

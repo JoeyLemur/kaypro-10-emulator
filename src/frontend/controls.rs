@@ -235,6 +235,7 @@ impl<'a> Session<'a> {
             Some(machine) => machine.reset(),
             slot @ None => {
                 let mut machine = Kaypro10::new(RomImages::from_parts(monitor.clone(), *character));
+                VirtualModem::limit_transmit_queue(machine.serial_mut());
                 // The virtual printer stays ready whether output is captured or dropped.
                 machine.set_parallel_printer_ready(true);
                 machine

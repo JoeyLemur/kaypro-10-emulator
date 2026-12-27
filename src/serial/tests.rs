@@ -223,3 +223,53 @@ fn transmitted_frame_reports_completion_edge_and_shares_byte_drain() {
     assert_eq!(serial.take_transmitted(SerialPort::Keyboard), Some(0x42));
     assert_eq!(serial.take_transmitted_frame(SerialPort::Keyboard), None);
 }
+
+#[test]
+fn transmit_queue_limit_preserves_oldest_and_survives_reset() {
+    let mut serial = SerialPorts::new();
+    configure_keyboard(&mut serial);
+    serial.set_transmit_queue_limit(SerialPort::Keyboard, Some(2));
+    for (index, byte) in [0x41, 0x42, 0x43].into_iter().enumerate() {
+        let start = index as u64 * KEYBOARD_FRAME_EDGES;
+        serial.write(KEYBOARD_DATA, byte);
+        serial.tick(start);
+        assert_eq!(
+            serial.transmit_start_edge(SerialPort::Keyboard),
+            Some(start)
+        );
+        serial.tick(start + KEYBOARD_FRAME_EDGES);
+    }
+    assert_eq!(serial.transmitted(SerialPort::Keyboard), 3);
+    assert!(!serial.take_transmit_overflow(SerialPort::Printer));
+    serial.reset();
+    assert!(serial.take_transmit_overflow(SerialPort::Keyboard));
+    assert!(!serial.take_transmit_overflow(SerialPort::Keyboard));
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), Some(0x41));
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), Some(0x42));
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), None);
+
+    configure_keyboard(&mut serial);
+    for (index, byte) in [0x44, 0x45, 0x46].into_iter().enumerate() {
+        let start = (index as u64 + 4) * KEYBOARD_FRAME_EDGES;
+        serial.write(KEYBOARD_DATA, byte);
+        serial.tick(start);
+        serial.tick(start + KEYBOARD_FRAME_EDGES);
+    }
+    assert!(serial.take_transmit_overflow(SerialPort::Keyboard));
+    serial.set_transmit_queue_limit(SerialPort::Keyboard, Some(1));
+    assert!(serial.take_transmit_overflow(SerialPort::Keyboard));
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), Some(0x44));
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), None);
+    serial.set_transmit_queue_limit(SerialPort::Keyboard, Some(0));
+    serial.write(KEYBOARD_DATA, 0x47);
+    serial.tick(8 * KEYBOARD_FRAME_EDGES);
+    serial.tick(9 * KEYBOARD_FRAME_EDGES);
+    assert!(serial.take_transmit_overflow(SerialPort::Keyboard));
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), None);
+    serial.set_transmit_queue_limit(SerialPort::Keyboard, None);
+    serial.write(KEYBOARD_DATA, 0x48);
+    serial.tick(10 * KEYBOARD_FRAME_EDGES);
+    serial.tick(11 * KEYBOARD_FRAME_EDGES);
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), Some(0x48));
+    assert!(!serial.take_transmit_overflow(SerialPort::Keyboard));
+}

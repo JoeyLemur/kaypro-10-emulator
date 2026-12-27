@@ -276,6 +276,7 @@ fn run(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
             .expect("validated headless options"),
     )?;
     let mut machine = Kaypro10::new(roms);
+    discard_headless_output(&mut machine);
     let mut input = options.boot_input()?;
     if let Some(disk) = options.load_hard_disk()? {
         machine.insert_hard_disk(disk);
@@ -294,6 +295,19 @@ fn run(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
         options.save_hard_disk.as_deref(),
         machine.winchester().disk(),
     )
+}
+
+/// Headless runs do not consume endpoint output; retain counters and bus behavior.
+fn discard_headless_output(machine: &mut Kaypro10) {
+    for port in [
+        SerialPort::Modem,
+        SerialPort::Keyboard,
+        SerialPort::Printer,
+        SerialPort::Expansion,
+    ] {
+        machine.serial_mut().set_transmit_queue_limit(port, Some(0));
+    }
+    machine.set_parallel_output_retention(false);
 }
 
 /// Export the session's disk to a new file if requested.
@@ -674,6 +688,48 @@ mod tests {
     use super::*;
     use kayproemu::floppy::IMAGE_BYTES;
     use kayproemu::rom::ROM_SIZE;
+
+    #[test]
+    fn headless_discards_endpoint_output_without_changing_bus_or_counts() {
+        let program = [
+            0x3e, 0x0e, 0xd3, 0x00, 0xd3, 0x08, 0x3e, 0x04, 0xd3, 0x06, 0xd3, 0x0e, 0x3e, 0x44,
+            0xd3, 0x06, 0xd3, 0x0e, 0x3e, 0x05, 0xd3, 0x06, 0xd3, 0x0e, 0x3e, 0x68, 0xd3, 0x06,
+            0xd3, 0x0e, 0x3e, b'M', 0xd3, 0x04, 0x3e, b'S', 0xd3, 0x0c, 0x3e, b'P', 0xd3, 0x18,
+            0x3e, 0x87, 0xd3, 0x14, 0x76,
+        ];
+        let mut rom = [0; ROM_SIZE];
+        rom[..program.len()].copy_from_slice(&program);
+        let make_machine = || Kaypro10::new(RomImages::new(rom, [0; ROM_SIZE]));
+        let mut normal = make_machine();
+        let mut headless = make_machine();
+        discard_headless_output(&mut headless);
+        for machine in [&mut normal, &mut headless] {
+            machine
+                .serial_mut()
+                .set_modem_inputs(SerialPort::Modem, true, true);
+            machine
+                .serial_mut()
+                .set_modem_inputs(SerialPort::Printer, true, true);
+        }
+        for _ in 0..500_000 {
+            assert_eq!(normal.tick(), headless.tick());
+        }
+        for port in [SerialPort::Modem, SerialPort::Printer] {
+            assert_eq!(normal.serial().transmitted(port), 1);
+            assert_eq!(headless.serial().transmitted(port), 1);
+            assert!(normal.serial_mut().take_transmitted(port).is_some());
+        }
+        for port in [
+            SerialPort::Modem,
+            SerialPort::Keyboard,
+            SerialPort::Printer,
+            SerialPort::Expansion,
+        ] {
+            assert!(headless.serial_mut().take_transmitted(port).is_none());
+        }
+        assert_eq!(normal.drain_parallel_output().collect::<Vec<_>>(), [b'P']);
+        assert_eq!(headless.drain_parallel_output().next(), None);
+    }
 
     #[test]
     fn winchester_export_publishes_only_complete_new_images() {

@@ -159,6 +159,20 @@ impl SerialPorts {
         self.channels[port.index()].take_output()
     }
 
+    /// Limit completed frames retained for a host endpoint. None means unlimited.
+    ///
+    /// The oldest frames are retained. New frames beyond the limit are dropped;
+    /// lowering the limit drops the newest queued frames. A zero limit drops all.
+    /// The limit and overflow flag survive SIO reset with the endpoint queue.
+    pub fn set_transmit_queue_limit(&mut self, port: SerialPort, limit: Option<usize>) {
+        self.channels[port.index()].set_output_limit(limit);
+    }
+
+    /// Return and clear the endpoint's sticky completed-frame overflow flag.
+    pub fn take_transmit_overflow(&mut self, port: SerialPort) -> bool {
+        self.channels[port.index()].take_output_overflow()
+    }
+
     /// Return the start edge of the frame currently in the transmit shift register.
     pub fn transmit_start_edge(&self, port: SerialPort) -> Option<u64> {
         self.channels[port.index()].transmit_start_edge()

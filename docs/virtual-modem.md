@@ -38,11 +38,22 @@ session or `ATH` to hang up. The toolbar changes from **Modem Online** to
 
 The modem consumes a prompt LF after the dial command's CR across TCP
 connection completion. Input other than line feed cancels a dial that is
-still pending. A failed dial or a socket error reports `NO CARRIER`.
+still pending. The dial timeout runs even while CTS is low. If TCP connects
+first, `CONNECT` waits for any queued serial input to drain. A successful
+result waiting when the GUI resumes is delivered even if the deadline
+passed while the GUI was paused.
+A failed dial or a socket error reports `NO CARRIER`.
 If the peer shuts down its sending side, the modem keeps carrier and
 continues to deliver guest output. A clean peer close can therefore appear
 online until a socket error or an explicit hang-up.
 [TCP half-closed connections](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.6.1)
+
+The modem deasserts CTS when TCP output or command replies back up. The GUI
+can retain up to 8,192 completed guest transmit frames while waiting for
+room. If the guest continues beyond that limit, the modem discards the
+interrupted input and ends any active or pending call with `NO CARRIER`
+when result codes are enabled. Press Return to end the interrupted command
+line before issuing a fresh command.
 
 | Commands | Effect |
 | --- | --- |

@@ -32,7 +32,10 @@ applies the interrupt gate as a digital level.
 
 Mount an image with `--floppy FILE`. By default it is inserted at reset.
 Use `--floppy-at COUNT` to insert it at the specified T-state, for example
-to access a data diskette after a Winchester boot.
+to access a data diskette after a Winchester boot. Ejecting or replacing
+mounted media aborts an outstanding media command, including during head
+settling. An initial insertion into an empty drive remains available to a
+command waiting for media.
 [Diagnostic floppy example](diagnostics.md)
 
 | Format | Layout |

@@ -51,6 +51,8 @@ The trace runs until its T-state budget expires or the monitor reads an
 unmodeled peripheral. The supplied ROMs initialize the 6545 at 80×25
 characters and clear both video RAM planes. The headless video model
 provides a digital raster and counts the external wait states.
+Headless runs discard serial and parallel printer payloads while preserving
+the bus trace and serial frame counts.
 [Video notes](docs/video-81-180.md) · [Captured boot trace](docs/traces/81-302-video.csv)
 
 The WD1793 serves one floppy drive and sends DRQ and INTRQ through the

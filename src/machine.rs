@@ -121,6 +121,7 @@ pub struct Kaypro10 {
     serial: SerialPorts,
     printer_data: Option<u8>,
     printer_output: VecDeque<u8>,
+    retain_printer_output: bool,
     printer_status: u8,
     peripheral_read_data: u8,
     interrupt_vector: u8,
@@ -145,6 +146,7 @@ impl Kaypro10 {
             serial: SerialPorts::new(),
             printer_data: None,
             printer_output: VecDeque::new(),
+            retain_printer_output: true,
             printer_status: PRINTER_STATUS_BIT,
             peripheral_read_data: OPEN_BUS,
             interrupt_vector: OPEN_BUS,
@@ -287,6 +289,15 @@ impl Kaypro10 {
         self.printer_status = if ready { 0 } else { PRINTER_STATUS_BIT };
     }
 
+    /// Enable or disable retention of parallel printer output for the host.
+    /// Disabling retention also drops any previously queued output.
+    pub fn set_parallel_output_retention(&mut self, retain: bool) {
+        self.retain_printer_output = retain;
+        if !retain {
+            self.printer_output.clear();
+        }
+    }
+
     /// Take all bytes strobed to the parallel printer since the last drain.
     pub fn drain_parallel_output(&mut self) -> impl Iterator<Item = u8> + '_ {
         self.printer_output.drain(..)
@@ -412,6 +423,7 @@ impl Kaypro10 {
             // The printer samples its latched byte on the falling edge of /PSTROB.
             if self.system_latch & PRINTER_STROBE_BIT != 0
                 && pins.data & PRINTER_STROBE_BIT == 0
+                && self.retain_printer_output
                 && let Some(byte) = self.printer_data
             {
                 self.printer_output.push_back(byte);

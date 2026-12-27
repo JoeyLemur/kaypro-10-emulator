@@ -57,6 +57,8 @@ pub(super) struct Channel {
     pub(super) transmitted: u64,
     input: VecDeque<u8>,
     output: VecDeque<TransmittedFrame>,
+    output_limit: Option<usize>,
+    output_overflow: bool,
     fifo: VecDeque<Received>,
     receive: Option<Shift<Received>>,
     send: Option<Shift<u8>>,
@@ -80,6 +82,8 @@ impl Channel {
             transmitted: 0,
             input: VecDeque::new(),
             output: VecDeque::new(),
+            output_limit: None,
+            output_overflow: false,
             fifo: VecDeque::with_capacity(FIFO_DEPTH),
             receive: None,
             send: None,
@@ -121,6 +125,20 @@ impl Channel {
 
     pub(super) fn take_output(&mut self) -> Option<TransmittedFrame> {
         self.output.pop_front()
+    }
+
+    pub(super) fn set_output_limit(&mut self, limit: Option<usize>) {
+        self.output_limit = limit;
+        if let Some(limit) = limit
+            && self.output.len() > limit
+        {
+            self.output.truncate(limit);
+            self.output_overflow = true;
+        }
+    }
+
+    pub(super) fn take_output_overflow(&mut self) -> bool {
+        std::mem::take(&mut self.output_overflow)
     }
 
     pub(super) fn transmit_start_edge(&self) -> Option<u64> {
@@ -265,11 +283,18 @@ impl Channel {
         }
         if self.send.as_ref().is_some_and(|frame| frame.due <= now) {
             let frame = self.send.take().unwrap();
-            self.output.push_back(TransmittedFrame {
-                byte: frame.data,
-                start_edge: frame.start,
-                end_edge: frame.due,
-            });
+            if self
+                .output_limit
+                .is_none_or(|limit| self.output.len() < limit)
+            {
+                self.output.push_back(TransmittedFrame {
+                    byte: frame.data,
+                    start_edge: frame.start,
+                    end_edge: frame.due,
+                });
+            } else {
+                self.output_overflow = true;
+            }
             self.transmitted += 1;
         }
         if let Some(clock) = clock

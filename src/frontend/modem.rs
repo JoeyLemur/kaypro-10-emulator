@@ -20,6 +20,8 @@ const DEFAULT_TCP_PORT: u16 = 23;
 const COMMAND_LIMIT: usize = 256;
 const SOCKET_BUFFER: usize = 8192;
 const SERIAL_WINDOW: usize = 64;
+// Leave room for a full host clock step at the COM8116's fastest 1× setting.
+const SERIAL_TX_LIMIT: usize = 8192;
 
 /// The persisted choice of endpoint and wire protocol.
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -87,6 +89,7 @@ enum Link {
     Dialing {
         result: Receiver<io::Result<TcpStream>>,
         deadline: Instant,
+        ready: Option<TcpStream>,
     },
     Connected(Box<Call>),
 }
@@ -125,6 +128,11 @@ impl VirtualModem {
 
     pub(super) fn mode(&self) -> ModemMode {
         self.mode
+    }
+
+    /// Bound the completed frames held for this endpoint on a new machine.
+    pub(super) fn limit_transmit_queue(serial: &mut SerialPorts) {
+        serial.set_transmit_queue_limit(PORT, Some(SERIAL_TX_LIMIT));
     }
 
     pub(super) fn status(&self) -> &'static str {
@@ -176,12 +184,23 @@ impl VirtualModem {
 
     /// Exchange only the modem connector's bytes and signals at a frame boundary.
     pub(super) fn pump(&mut self, serial: &mut SerialPorts, edge: u64, now: Instant) {
-        if self.mode.is_off() {
-            // The guest may transmit with CTS low when auto enables are off.
-            // Discard frames for the disconnected endpoint on every pump.
+        let overflow = serial.take_transmit_overflow(PORT);
+        if self.mode.is_off() || overflow {
+            // CTS only stops guests using hardware flow control. Discard data
+            // when disconnected or when a missing frame broke the byte stream.
             while serial.take_transmitted(PORT).is_some() {}
+        }
+        if self.mode.is_off() {
             self.set_pins(serial, false, false);
             return;
+        }
+        if overflow {
+            // End a truncated call and require a fresh command line. A frame
+            // already shifting still belongs to the interrupted transfer.
+            self.attached_after = Some(edge);
+            self.line.clear();
+            self.line_overflow = true;
+            self.hang_up();
         }
         self.baud = serial.baud(PORT).map(|baud| baud.round() as u32);
         let dtr = serial
@@ -203,12 +222,12 @@ impl VirtualModem {
                 self.send(frame, now);
             }
         }
-        // Resolve idle timers after draining completed TX. A frame still
-        // shifting ends the wire silence at its start, before it can be read.
-        if self.can_send() {
-            let idle_through = serial.transmit_start_edge(PORT).unwrap_or(edge);
-            self.finish_transmit(edge, idle_through, now);
-        }
+        // Resolve serial idle timers only after draining completed TX. A
+        // frame still shifting ends the wire silence at its start.
+        let idle_through = self
+            .can_send()
+            .then(|| serial.transmit_start_edge(PORT).unwrap_or(edge));
+        self.finish_transmit(edge, idle_through, now);
         self.poll_socket();
         let carrier = self.profile.always_carrier || matches!(self.link, Link::Connected(_));
         self.set_pins(serial, self.can_send(), carrier);
@@ -239,23 +258,34 @@ impl VirtualModem {
     }
 
     /// Apply dial results on the host clock and serial idle deadlines on the guest clock.
-    fn finish_transmit(&mut self, edge: u64, idle_through: u64, now: Instant) {
-        if let Link::Dialing { result, deadline } = &self.link {
-            if now >= *deadline {
-                self.hang_up();
-                return;
-            }
-            match result.try_recv() {
-                Ok(Ok(stream)) => {
-                    self.link = Link::Connected(Box::new(Call::new(stream, self.mode, edge)));
-                    self.result(ResultCode::Connect);
+    fn finish_transmit(&mut self, edge: u64, idle_through: Option<u64>, now: Instant) {
+        if let Link::Dialing {
+            result,
+            deadline,
+            ready,
+        } = &mut self.link
+        {
+            // A successful connection may be queued while the GUI is paused.
+            // Hold it under backpressure so queued serial input can still cancel.
+            if ready.is_none() {
+                match result.try_recv() {
+                    Ok(Ok(stream)) => *ready = Some(stream),
+                    Err(TryRecvError::Empty) if now < *deadline => {}
+                    _ => {
+                        self.hang_up();
+                        return;
+                    }
                 }
-                Ok(Err(_)) | Err(TryRecvError::Disconnected) => self.hang_up(),
-                Err(TryRecvError::Empty) => {}
+            }
+            if idle_through.is_some()
+                && let Some(stream) = ready.take()
+            {
+                self.link = Link::Connected(Box::new(Call::new(stream, self.mode, edge)));
+                self.result(ResultCode::Connect);
             }
             return;
         }
-        if let Link::Connected(call) = &mut self.link {
+        if let (Some(idle_through), Link::Connected(call)) = (idle_through, &mut self.link) {
             let escaped = call.online && call.check_escape(idle_through, &self.profile);
             if let Some(telnet) = &mut call.telnet {
                 telnet.flush_due(idle_through, telnet::cr_wait(self.baud), &mut call.outgoing);
@@ -456,6 +486,7 @@ impl VirtualModem {
         self.link = Link::Dialing {
             result: receiver,
             deadline,
+            ready: None,
         };
         // Leave room for two async characters (up to 12 bits each). A
         // terminal's CRLF can straddle both host frames and TCP connect.
@@ -768,6 +799,119 @@ mod tests {
     }
 
     #[test]
+    fn dial_times_out_even_when_replies_are_backpressured() {
+        let mut modem = VirtualModem::new(ModemMode::Raw);
+        modem.replies.resize(SOCKET_BUFFER, b'R');
+        let mut machine = guest_transmitter(0x0e, b"");
+        let (_sender, result) = mpsc::channel();
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(1);
+        modem.link = Link::Dialing {
+            result,
+            deadline,
+            ready: None,
+        };
+        modem.pump(machine.serial_mut(), 0, now);
+        assert!(!modem.pins.0);
+        assert!(matches!(modem.link, Link::Dialing { .. }));
+        modem.pump(machine.serial_mut(), 0, deadline);
+        assert!(!modem.has_call());
+        assert!(
+            modem
+                .replies
+                .make_contiguous()
+                .ends_with(b"\r\nNO CARRIER\r\n")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires permission to bind a loopback TCP socket"]
+    fn delayed_pump_keeps_a_queued_successful_dial_result() {
+        let (stream, _peer) = loopback();
+        let mut modem = VirtualModem::new(ModemMode::Raw);
+        let (sender, result) = mpsc::channel();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        modem.link = Link::Dialing {
+            result,
+            deadline,
+            ready: None,
+        };
+        sender.send(Ok(stream)).unwrap();
+
+        let late = deadline + Duration::from_secs(1);
+        modem.finish_transmit(0, None, late);
+        assert!(matches!(modem.link, Link::Dialing { ready: Some(_), .. }));
+        assert!(modem.replies.is_empty());
+        modem.finish_transmit(0, Some(0), late);
+        assert_eq!(modem.status(), "Online");
+        assert_eq!(modem.replies, *b"\r\nCONNECT\r\n");
+    }
+
+    #[test]
+    #[ignore = "requires permission to bind a loopback TCP socket"]
+    fn socket_backpressure_preserves_transmit_order_below_the_limit() {
+        let (stream, mut peer) = loopback();
+        let mut modem = VirtualModem::new(ModemMode::Raw);
+        let mut call = Call::new(stream, ModemMode::Raw, 0);
+        call.outgoing.resize(SOCKET_BUFFER, b'X');
+        modem.link = Link::Connected(Box::new(call));
+        let mut machine = guest_transmitter(0x0e, b"ABC");
+        machine.serial_mut().set_transmit_queue_limit(PORT, Some(3));
+        let edge = run_to_tx(&mut machine, 3);
+
+        // This pump sends the older socket backlog. The next can consume the
+        // three queued frames and send them in the order the guest used.
+        let now = Instant::now();
+        assert!(!modem.can_send());
+        modem.pump(machine.serial_mut(), edge, now);
+        let mut backlog = vec![0; SOCKET_BUFFER];
+        peer.read_exact(&mut backlog).unwrap();
+        assert_eq!(backlog, vec![b'X'; SOCKET_BUFFER]);
+        modem.pump(machine.serial_mut(), edge, now);
+        let mut bytes = [0; 3];
+        peer.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"ABC");
+        assert_eq!(modem.status(), "Online");
+    }
+
+    #[test]
+    #[ignore = "requires permission to bind a loopback TCP socket"]
+    fn transmit_overflow_aborts_call_and_recovers_at_a_command_boundary() {
+        let (stream, mut peer) = loopback();
+        let mut modem = VirtualModem::new(ModemMode::Raw);
+        modem.link = Link::Connected(Box::new(Call::new(stream, ModemMode::Raw, 0)));
+        // Hold the reply queue full while this transmit-only guest ignores CTS.
+        modem.replies.resize(SOCKET_BUFFER, b'R');
+        let mut machine = guest_transmitter(0x0e, b"ABCX\rAT\r");
+        machine.serial_mut().set_transmit_queue_limit(PORT, Some(2));
+        let now = Instant::now();
+        modem.pump(machine.serial_mut(), 0, now);
+        assert!(!modem.pins.0);
+
+        let edge = run_to_tx(&mut machine, 2);
+        modem.pump(machine.serial_mut(), edge, now);
+        assert!(modem.has_call());
+        let edge = run_to_tx(&mut machine, 3);
+        assert_eq!(machine.serial().transmit_start_edge(PORT), Some(edge));
+        modem.pump(machine.serial_mut(), edge, now);
+        assert!(!modem.has_call());
+        assert!(!modem.pins.1);
+        assert_eq!(machine.serial_mut().take_transmitted_frame(PORT), None);
+        let replies = modem.replies.make_contiguous();
+        assert!(replies.ends_with(b"\r\nNO CARRIER\r\n"));
+        assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
+
+        // Restore room for replies. The already shifting X is discarded,
+        // the first CR ends the interrupted line, and a new AT succeeds.
+        modem.replies.clear();
+        for count in 4..=8 {
+            let edge = run_to_tx(&mut machine, count);
+            modem.pump(machine.serial_mut(), edge, now);
+        }
+        assert_eq!(modem.replies, *b"\r\r\nERROR\r\nAT\r\r\nOK\r\n");
+    }
+
+    #[test]
     #[ignore = "requires permission to bind a loopback TCP socket"]
     fn peer_write_shutdown_keeps_guest_transmit_open() {
         let (stream, mut peer) = loopback();
@@ -907,7 +1051,7 @@ mod tests {
         let deadline = now + Duration::from_secs(5);
         while matches!(modem.link, Link::Dialing { .. }) {
             assert!(Instant::now() < deadline, "timed out connecting to peer");
-            modem.finish_transmit(dial_edge + 1, dial_edge + 1, Instant::now());
+            modem.finish_transmit(dial_edge + 1, Some(dial_edge + 1), Instant::now());
             thread::yield_now();
         }
         assert_eq!(modem.status(), "Online");

@@ -159,7 +159,9 @@ impl Wd1793 {
 
     /// End any command using the outgoing disk before exchanging media.
     fn replace_disk(&mut self, disk: Option<FloppyDisk>) -> Option<FloppyDisk> {
-        if self.disk.is_some() && (self.streaming() || matches!(self.state, State::Search { .. })) {
+        if self.disk.is_some()
+            && (self.streaming() || matches!(self.state, State::Search { .. } | State::Settle(_)))
+        {
             self.fail(RECORD_NOT_FOUND);
         }
         std::mem::replace(&mut self.disk, disk)

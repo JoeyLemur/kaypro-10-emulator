@@ -143,6 +143,55 @@ fn eject_stops_an_active_transfer_before_another_disk_is_inserted() {
 }
 
 #[test]
+fn replacing_media_aborts_commands_waiting_for_head_settle() {
+    for command in [0x84, 0xa4, 0x04] {
+        let mut fdc = controller();
+        fdc.insert_disk(FloppyDisk::from_bytes(vec![0x11; IMAGE_BYTES]).unwrap());
+        fdc.write_register(2, 0);
+        fdc.write_register(0, command);
+        if command == 0x04 {
+            fdc.tick(); // Restore at track zero proceeds to verify settling.
+        }
+        assert!(matches!(fdc.state, State::Settle(_)));
+        fdc.insert_disk(FloppyDisk::from_bytes(vec![0x22; IMAGE_BYTES]).unwrap());
+        assert!(fdc.intrq(), "command {command:02x}");
+        assert!(!fdc.drq());
+        assert_eq!(fdc.read_register(0) & RECORD_NOT_FOUND, RECORD_NOT_FOUND);
+        for _ in 0..2 * REVOLUTION {
+            fdc.tick();
+        }
+        assert!(!fdc.drq());
+        let disk = fdc.disk().unwrap();
+        assert!(!disk.has_changes());
+        assert!(disk.as_bytes().iter().all(|&byte| byte == 0x22));
+
+        fdc.write_register(0, 0x80);
+        clock_until(&mut fdc, REVOLUTION, Wd1793::drq);
+        assert_eq!(fdc.read_register(3), 0x22);
+    }
+}
+
+#[test]
+fn media_change_does_not_abort_positioning_or_initial_insertion() {
+    let mut fdc = controller();
+    fdc.write_register(2, 0);
+    fdc.write_register(0, 0x84);
+    fdc.insert_disk(FloppyDisk::from_bytes(vec![0x22; IMAGE_BYTES]).unwrap());
+    assert!(!fdc.intrq());
+    clock_until(&mut fdc, 2 * REVOLUTION, Wd1793::drq);
+    assert_eq!(fdc.read_register(3), 0x22);
+
+    fdc.write_register(0, 0xd0);
+    fdc.write_register(0, 0x50); // Step in with track update, no verify.
+    assert!(matches!(fdc.state, State::Position(_)));
+    fdc.insert_disk(FloppyDisk::from_bytes(vec![0x33; IMAGE_BYTES]).unwrap());
+    assert!(!fdc.intrq());
+    clock_until(&mut fdc, 6_002, Wd1793::intrq);
+    assert_eq!(fdc.cylinder, 1);
+    assert_eq!(fdc.read_register(1), 1);
+}
+
+#[test]
 fn writes_a_deleted_sector_and_honors_the_first_byte_deadline_and_write_protect() {
     let mut fdc = controller();
     fdc.insert_disk(FloppyDisk::from_bytes(vec![0; IMAGE_BYTES]).unwrap());
