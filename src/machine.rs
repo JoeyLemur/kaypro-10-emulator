@@ -380,25 +380,34 @@ impl Kaypro10 {
 
         let operation = previous?;
         let device = self.bus_device(operation, before.address);
-        if operation == BusOperation::MemoryWrite && device == BusDevice::Ram {
-            self.ram[usize::from(before.address)] = before.data;
-        } else if operation == BusOperation::IoWrite && device == BusDevice::Floppy {
-            self.floppy.write_register(before.address, before.data);
-        } else if operation == BusOperation::IoWrite && device == BusDevice::Winchester {
-            self.winchester
-                .write_register(before.address, before.data, self.edges);
-        } else if operation == BusOperation::IoWrite && device == BusDevice::Serial {
-            self.serial.write(before.address, before.data);
-        } else if operation == BusOperation::IoWrite && device == BusDevice::SerialBaud {
-            self.serial.write_baud(before.address, before.data);
-        } else if operation == BusOperation::IoWrite && device == BusDevice::ParallelPrinter {
-            self.printer_data = Some(before.data);
-        } else if operation == BusOperation::OpcodeFetch {
-            // The SIOs see RETI as two consecutive M1 opcode reads.
-            if self.reti_prefix && read_data == 0x4d {
-                self.serial.reti();
+        match (operation, device) {
+            (BusOperation::MemoryWrite, BusDevice::Ram) => {
+                self.ram[usize::from(before.address)] = before.data;
             }
-            self.reti_prefix = read_data == 0xed;
+            (BusOperation::IoWrite, BusDevice::Floppy) => {
+                self.floppy.write_register(before.address, before.data);
+            }
+            (BusOperation::IoWrite, BusDevice::Winchester) => {
+                self.winchester
+                    .write_register(before.address, before.data, self.edges);
+            }
+            (BusOperation::IoWrite, BusDevice::Serial) => {
+                self.serial.write(before.address, before.data);
+            }
+            (BusOperation::IoWrite, BusDevice::SerialBaud) => {
+                self.serial.write_baud(before.address, before.data);
+            }
+            (BusOperation::IoWrite, BusDevice::ParallelPrinter) => {
+                self.printer_data = Some(before.data);
+            }
+            (BusOperation::OpcodeFetch, _) => {
+                // The SIOs see RETI as two consecutive M1 opcode reads.
+                if self.reti_prefix && read_data == 0x4d {
+                    self.serial.reti();
+                }
+                self.reti_prefix = read_data == 0xed;
+            }
+            _ => {}
         }
         let data = match operation {
             BusOperation::MemoryWrite | BusOperation::IoWrite => before.data,

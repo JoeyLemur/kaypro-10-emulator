@@ -152,9 +152,11 @@ The pin tests exercise half-cycle edges, interrupts, and wait states separately.
 | Original Winchester diagnostics | `CHECK` validated all 20,808 sectors with no controller errors. On a separate scratch image, `CHECK` found all 17 sector errors injected by `HDLOC` after export and remount, and `BADLIM` reported three bad allocation blocks. |
 | Universal monitor `81-478.u42` | CP/M 2.2u1 reached its prompt. The unmodified Disk Exerciser completed one pass on A: and B: with zero errors and restored the image byte for byte. |
 
-After the frontend and media cleanup, both monitors booted headlessly
-with their matching Winchester images, ran `DIR`, and returned to `A0>`.
-Each `--save-hard-disk` export matched its scratch input byte for byte.
+The headless boot check runs `DIR` with each monitor and its matching
+Winchester image, then verifies the return to `A0>`. The code review reran
+both checks and confirmed that each `--save-hard-disk` export matched its
+scratch input byte for byte and the `81-302.u42` serial trace matched the
+archived capture.
 
 The model uses generated floppy tracks, fixed Winchester media delays,
 frame-level serial I/O, and digital video timing. The optional Universal

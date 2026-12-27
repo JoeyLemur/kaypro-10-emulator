@@ -65,6 +65,13 @@ impl PrinterCapture {
                     options.write(true);
                 }
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+
+                // The pathname may change between the metadata check and open.
+                options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+            }
             let file = options.open(&path)?;
             if !file.metadata()?.is_file() {
                 return Err(io::Error::new(

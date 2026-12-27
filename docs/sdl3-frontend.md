@@ -45,6 +45,10 @@ Resize the window to scale the display. The status bar shows mounted media,
 disk reads and writes, and active printer captures. An idle amber drive
 indicator means the disk has unsaved changes.
 
+If the default renderer fails at startup or during a session, the frontend
+tries SDL's software renderer. If that also fails, emulation pauses and the
+save and quit dialogs remain available.
+
 ## Mount or create a disk
 
 | Task | Choose |
@@ -91,9 +95,9 @@ disable automatic export for the session.
 Open **Capture → Capture parallel printer…** or
 **Capture → Capture serial printer…**. Choose **New File**, **Append**,
 or **Overwrite**. Overwrite requires confirmation. Use a separate file for
-each printer. The files contain the raw printer bytes, including control
-codes. Choose **Stop parallel capture** or **Stop serial capture** to
-finish. Captures survive an emulator reset and close on quit.
+each printer. Captures require regular files and store raw printer bytes,
+including control codes. Choose **Stop parallel capture** or **Stop serial
+capture** to finish. Captures survive an emulator reset and close on quit.
 
 At the CP/M prompt, use `STAT LST:=LPT:` for the parallel printer or
 `STAT LST:=TTY:` for the Serial Printer. To print a file, enter

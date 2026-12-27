@@ -1,7 +1,7 @@
 //! Antialiased host UI labels rendered at the SDL drawable's pixel density.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::io;
 
 use fontdue::{Font, FontSettings};
@@ -36,7 +36,7 @@ impl Style {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, Hash)]
 struct LabelKey {
     text: String,
     pixels: u16,
@@ -135,14 +135,21 @@ impl<'a> Text<'a> {
             pixels: (style.points() * dpi).round() as u16,
             medium: style.medium(),
         };
-        if !self.labels.contains_key(&key) {
-            if self.labels.len() >= CACHE_LIMIT {
-                self.labels.clear();
-            }
-            let texture = rasterize(self.creator, self.face(key.medium), &key)?;
-            self.labels.insert(key.clone(), texture);
+        if self.labels.len() >= CACHE_LIMIT && !self.labels.contains_key(&key) {
+            self.labels.clear();
         }
-        let texture = self.labels.get_mut(&key).expect("label is cached");
+        let texture = match self.labels.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let font = if entry.key().medium {
+                    &self.medium
+                } else {
+                    &self.regular
+                };
+                let texture = rasterize(self.creator, font, entry.key())?;
+                entry.insert(texture)
+            }
+        };
         let dimensions = texture.query();
         texture.set_color_mod(color.r, color.g, color.b);
         let area = FRect::new(

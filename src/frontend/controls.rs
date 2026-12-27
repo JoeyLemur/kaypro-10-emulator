@@ -219,29 +219,35 @@ impl<'a> Session<'a> {
         else {
             return;
         };
-        match &mut self.machine {
-            Some(machine) if self.rom_pending || self.pending_disk.is_some() => {
-                machine.replace_roms_and_reset(RomImages::from_parts(monitor.clone(), *character));
+        let machine = match &mut self.machine {
+            Some(machine) => {
+                if self.rom_pending || self.pending_disk.is_some() {
+                    machine
+                        .replace_roms_and_reset(RomImages::from_parts(monitor.clone(), *character));
+                } else {
+                    machine.reset();
+                }
+                machine
             }
-            Some(machine) => machine.reset(),
             slot @ None => {
                 let mut machine = self
                     .input
                     .new_machine(RomImages::from_parts(monitor.clone(), *character));
                 VirtualModem::limit_transmit_queue(machine.serial_mut());
+                // These connectors have no SDL consumer. Keep the frame counts.
+                for port in [SerialPort::Keyboard, SerialPort::Expansion] {
+                    machine.serial_mut().set_transmit_queue_limit(port, Some(0));
+                }
                 // The virtual printer stays ready whether output is captured or dropped.
                 machine.set_parallel_printer_ready(true);
                 machine
                     .serial_mut()
                     .set_modem_inputs(SerialPort::Printer, true, true);
-                *slot = Some(machine);
+                slot.insert(machine)
             }
-        }
+        };
         if let Some(disk) = self.pending_disk.take() {
-            self.machine
-                .as_mut()
-                .expect("board initialized")
-                .insert_hard_disk(disk);
+            machine.insert_hard_disk(disk);
         }
         self.rom_pending = false;
         self.activity = DiskActivity::default();
@@ -958,6 +964,44 @@ mod tests {
     use kayproemu::floppy::IMAGE_BYTES;
     use kayproemu::rom::UNIVERSAL_ROM_SIZE;
     use kayproemu::winchester::IMAGE_BYTES as WINCHESTER_BYTES;
+
+    #[test]
+    fn gui_counts_transmissions_without_buffering_unused_serial_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let boot = directory.path().join("boot.u42");
+        let character = directory.path().join("character.u31");
+        let mut monitor = [0; UNIVERSAL_ROM_SIZE];
+        let program = [
+            0x3e, 4, 0xd3, 0x07, 0xd3, 0x0f, // Select WR4 on both channels B.
+            0x3e, 0x44, 0xd3, 0x07, 0xd3, 0x0f, // 16× clock, one stop bit.
+            0x3e, 5, 0xd3, 0x07, 0xd3, 0x0f, // Select WR5.
+            0x3e, 0x68, 0xd3, 0x07, 0xd3, 0x0f, // Enable 8-bit transmit.
+            0x3e, b'X', 0xd3, 0x05, 0xd3, 0x0d, 0x76, // Send one byte and HALT.
+        ];
+        monitor[..program.len()].copy_from_slice(&program);
+        std::fs::write(&boot, monitor).unwrap();
+        std::fs::write(&character, [0; ROM_SIZE]).unwrap();
+        let options = Options::parse(
+            [
+                "--gui".into(),
+                "--boot-rom".into(),
+                boot.into_os_string(),
+                "--character-rom".into(),
+                character.into_os_string(),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        let mut notices = Vec::new();
+        let prefs = Preferences::load(directory.path().join("settings.json"), &mut notices);
+        let mut session = Session::new(&options, prefs, &mut notices).unwrap();
+        session.advance(300_000).unwrap();
+        let serial = session.machine.as_mut().unwrap().serial_mut();
+        for port in [SerialPort::Keyboard, SerialPort::Expansion] {
+            assert_eq!(serial.transmitted(port), 1);
+            assert_eq!(serial.take_transmitted(port), None);
+        }
+    }
 
     #[test]
     fn failed_preferences_write_keeps_live_selections_and_saved_copy() {

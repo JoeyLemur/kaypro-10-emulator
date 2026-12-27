@@ -20,6 +20,8 @@ const DEFAULT_TCP_PORT: u16 = 23;
 const COMMAND_LIMIT: usize = 256;
 const SOCKET_BUFFER: usize = 8192;
 const SERIAL_WINDOW: usize = 64;
+// A canceled dial can still occupy a worker until DNS or connect returns.
+const MAX_DIAL_WORKERS: usize = 4;
 // Leave room for a full host clock step at the COM8116's fastest 1× setting.
 const SERIAL_TX_LIMIT: usize = 8192;
 
@@ -88,6 +90,8 @@ enum Link {
     Idle,
     Dialing {
         result: Receiver<io::Result<TcpStream>>,
+        // Dropping this end tells the worker to stop making connection attempts.
+        _cancel: mpsc::Sender<()>,
         deadline: Instant,
         ready: Option<TcpStream>,
     },
@@ -100,6 +104,7 @@ pub(super) struct VirtualModem {
     attached_after: Option<u64>,
     profile: Profile,
     link: Link,
+    dial_workers: Vec<thread::JoinHandle<()>>,
     line: Vec<u8>,
     line_overflow: bool,
     dial_lf_until: Option<u64>,
@@ -116,6 +121,7 @@ impl VirtualModem {
             attached_after: None,
             profile: Profile::default(),
             link: Link::Idle,
+            dial_workers: Vec::new(),
             line: Vec::new(),
             line_overflow: false,
             dial_lf_until: None,
@@ -263,6 +269,7 @@ impl VirtualModem {
             result,
             deadline,
             ready,
+            ..
         } = &mut self.link
         {
             // A successful connection may be queued while the GUI is paused.
@@ -461,6 +468,7 @@ impl VirtualModem {
         true
     }
 
+    /// Start a call while limiting the number of outstanding resolver threads.
     fn dial(&mut self, target: &str, edge: u64, now: Instant) -> Option<ResultCode> {
         if self.has_call() {
             return Some(ResultCode::Error);
@@ -470,21 +478,27 @@ impl VirtualModem {
         let Some((host, port)) = tcp_address(target) else {
             return Some(ResultCode::Error);
         };
+        self.dial_workers.retain(|worker| !worker.is_finished());
+        if self.dial_workers.len() >= MAX_DIAL_WORKERS {
+            return Some(ResultCode::NoCarrier);
+        }
         let host = host.to_owned();
         let deadline = now + Duration::from_secs(u64::from(self.profile.dial_seconds));
         let (sender, receiver) = mpsc::channel();
+        let (cancel_sender, cancel) = mpsc::channel();
         // DNS and connect can block, even when subsequent socket I/O is nonblocking.
-        if thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("kaypro-modem-dial".into())
             .spawn(move || {
-                let _ = sender.send(connect(&host, port, deadline));
-            })
-            .is_err()
-        {
+                let _ = sender.send(connect(&host, port, deadline, &cancel));
+            });
+        let Ok(worker) = worker else {
             return Some(ResultCode::NoCarrier);
-        }
+        };
+        self.dial_workers.push(worker);
         self.link = Link::Dialing {
             result: receiver,
+            _cancel: cancel_sender,
             deadline,
             ready: None,
         };
@@ -573,8 +587,21 @@ fn tcp_address(target: &str) -> Option<(&str, u16)> {
     .then_some((host, port))
 }
 
-fn connect(host: &str, port: u16, deadline: Instant) -> io::Result<TcpStream> {
+/// Check for cancellation before DNS and before each resolved TCP attempt.
+fn connect(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+    cancel: &Receiver<()>,
+) -> io::Result<TcpStream> {
+    let canceled = || cancel.try_recv() == Err(TryRecvError::Disconnected);
+    if canceled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     for address in (host, port).to_socket_addrs()? {
+        if canceled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
@@ -774,6 +801,26 @@ mod tests {
     }
 
     #[test]
+    fn new_dial_fails_while_canceled_workers_are_still_busy() {
+        let mut modem = VirtualModem::new(ModemMode::Raw);
+        let release = std::sync::Arc::new(std::sync::Barrier::new(MAX_DIAL_WORKERS + 1));
+        for _ in 0..MAX_DIAL_WORKERS {
+            let release = release.clone();
+            modem.dial_workers.push(thread::spawn(move || {
+                release.wait();
+            }));
+        }
+
+        let result = modem.dial("T127.0.0.1:1", 0, Instant::now());
+        release.wait();
+        assert!(matches!(result, Some(ResultCode::NoCarrier)));
+        assert!(!modem.has_call());
+        for worker in modem.dial_workers.drain(..) {
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
     fn disabled_modem_drains_output_and_ignores_a_frame_already_shifting_on_attach() {
         let mut modem = VirtualModem::new(ModemMode::Off);
         let mut machine = guest_transmitter(0x0e, b"XXXAT\r");
@@ -804,10 +851,12 @@ mod tests {
         modem.replies.resize(SOCKET_BUFFER, b'R');
         let mut machine = guest_transmitter(0x0e, b"");
         let (_sender, result) = mpsc::channel();
+        let (cancel, canceled) = mpsc::channel();
         let now = Instant::now();
         let deadline = now + Duration::from_secs(1);
         modem.link = Link::Dialing {
             result,
+            _cancel: cancel,
             deadline,
             ready: None,
         };
@@ -816,6 +865,7 @@ mod tests {
         assert!(matches!(modem.link, Link::Dialing { .. }));
         modem.pump(machine.serial_mut(), 0, deadline);
         assert!(!modem.has_call());
+        assert_eq!(canceled.try_recv(), Err(TryRecvError::Disconnected));
         assert!(
             modem
                 .replies
@@ -833,6 +883,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(1);
         modem.link = Link::Dialing {
             result,
+            _cancel: mpsc::channel().0,
             deadline,
             ready: None,
         };

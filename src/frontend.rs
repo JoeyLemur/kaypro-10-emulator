@@ -35,8 +35,29 @@ const MAX_CLOCK_STEP: Duration = Duration::from_millis(100);
 const EDGE_NS: u128 = 125; // Two edges per 4 MHz T-state.
 const ACCESS_HOLD_EDGES: u64 = 2_000_000; // Keep short transfers visible for 250 ms.
 const DISPLAY_MARGIN: f32 = 24.0;
-const PHOSPHOR: [u8; 4] = [143, 235, 174, 255];
-const DIM_PHOSPHOR: [u8; 4] = [71, 129, 89, 255];
+static PHOSPHOR_ROWS: [[u8; 32]; 256] = raster_rows([143, 235, 174, 255]);
+static DIM_PHOSPHOR_ROWS: [[u8; 32]; 256] = raster_rows([71, 129, 89, 255]);
+
+/// Precompute the eight RGBA pixels for each possible row of EPROM dots.
+const fn raster_rows(color: [u8; 4]) -> [[u8; 32]; 256] {
+    let mut rows = [[0; 32]; 256];
+    let mut dots = 0;
+    while dots < rows.len() {
+        let mut column = 0;
+        while column < 8 {
+            if dots & (0x80 >> column) != 0 {
+                let start = column * 4;
+                rows[dots][start] = color[0];
+                rows[dots][start + 1] = color[1];
+                rows[dots][start + 2] = color[2];
+                rows[dots][start + 3] = color[3];
+            }
+            column += 1;
+        }
+        dots += 1;
+    }
+    rows
+}
 
 /// Run the 4 MHz machine and present the 6545 display on SDL's main thread.
 pub(crate) fn run(options: &Options) -> io::Result<()> {
@@ -58,7 +79,6 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
     window
         .set_minimum_size(chrome::MIN_WIDTH, 350)
         .map_err(sdl_error)?;
-    let canvas = create_renderer(window.clone(), None).map_err(sdl_error)?;
     video.text_input().start(&window);
     let mut events = sdl.event_pump().map_err(sdl_error)?;
     let mut state = WindowState {
@@ -68,7 +88,10 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         chrome: Chrome::default(),
     };
     controls::report_settings_notices(&window, &notices);
-    let error = match run_frames(&window, &mut events, &mut state, Some(canvas), None) {
+    let error = match create_renderer(window.clone(), None)
+        .map_err(sdl_error)
+        .and_then(|canvas| run_frames(&window, &mut events, &mut state, Some(canvas), None))
+    {
         Ok(()) => return Ok(()),
         Err(error) => error,
     };
@@ -253,9 +276,12 @@ fn run_frames(
 }
 
 /// A failed export stays pending until a retry or a successful Save As.
-fn export_on_quit(session: &Session<'_>, destination: &mut Option<&Path>) -> io::Result<()> {
+fn export_on_quit(session: &mut Session<'_>, destination: &mut Option<&Path>) -> io::Result<()> {
     if let Some(path) = *destination {
         export_winchester(path, session.winchester())?;
+        if let Some(machine) = &mut session.machine {
+            machine.mark_hard_disk_saved();
+        }
         *destination = None;
     }
     Ok(())
@@ -439,13 +465,12 @@ fn upload_display(texture: &mut Texture<'_>, video: &Video) -> io::Result<()> {
             pixels.fill(0);
             video.visit_display(|line, column, dots, half| {
                 let start = usize::from(line) * pitch + usize::from(column) * 32;
-                let on = if half { DIM_PHOSPHOR } else { PHOSPHOR };
-                let (cell, _) = pixels[start..start + 32].as_chunks_mut::<4>();
-                for (dot, pixel) in cell.iter_mut().enumerate() {
-                    if dots & (0x80 >> dot) != 0 {
-                        *pixel = on;
-                    }
-                }
+                let rows = if half {
+                    &DIM_PHOSPHOR_ROWS
+                } else {
+                    &PHOSPHOR_ROWS
+                };
+                pixels[start..start + 32].copy_from_slice(&rows[usize::from(dots)]);
             });
         })
         .map_err(sdl_error)
@@ -470,6 +495,25 @@ fn sdl_error(error: impl std::fmt::Display) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phosphor_rows_preserve_dot_order_and_intensity() {
+        for (rows, on) in [
+            (&PHOSPHOR_ROWS, [143, 235, 174, 255]),
+            (&DIM_PHOSPHOR_ROWS, [71, 129, 89, 255]),
+        ] {
+            for (dots, row) in rows.iter().enumerate() {
+                for (column, &pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+                    let expected = if dots & (0x80 >> column) == 0 {
+                        [0; 4]
+                    } else {
+                        on
+                    };
+                    assert_eq!(pixel, expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn paused_display_still_exports_unsaved_winchester_on_quit() {
@@ -507,8 +551,9 @@ mod tests {
             auto_export: Some(&path),
             chrome: Chrome::default(),
         };
-        assert!(export_on_quit(&state.session, &mut state.auto_export).is_err());
+        assert!(export_on_quit(&mut state.session, &mut state.auto_export).is_err());
         assert_eq!(state.auto_export, Some(path.as_path()));
+        assert!(state.session.winchester().unwrap().has_changes());
         assert!(!path.exists());
         std::fs::create_dir(output_dir).unwrap();
 
@@ -529,6 +574,7 @@ mod tests {
         run_frames(&window, &mut events, &mut state, None, None).unwrap();
 
         assert!(state.auto_export.is_none());
+        assert!(!state.session.winchester().unwrap().has_changes());
         assert_eq!(state.session.machine.unwrap().elapsed_edges(), clock);
         let exported = WinchesterDisk::load(&path).unwrap();
         assert_eq!(&exported.as_bytes()[..512], &[0x5a; 512]);

@@ -43,6 +43,10 @@ first, `CONNECT` waits for any queued serial input to drain. A successful
 result waiting when the GUI resumes is delivered even if the deadline
 passed while the GUI was paused.
 A failed dial or a socket error reports `NO CARRIER`.
+Hanging up cancels further connection attempts for that dial. A resolver or
+TCP connection attempt already in progress can take time to return. If all
+four dial workers are still busy when you redial, the modem reports
+`NO CARRIER` until a worker becomes available.
 If the peer shuts down its sending side, the modem keeps carrier and
 continues to deliver guest output. A clean peer close can therefore appear
 online until a socket error or an explicit hang-up.

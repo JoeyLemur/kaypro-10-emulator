@@ -193,20 +193,14 @@ impl WinchesterDisk {
     /// Export the mounted image, retaining sector metadata in the same file.
     /// Disks with default metadata use the legacy raw layout.
     pub fn write_image(&self, mut output: impl Write) -> io::Result<()> {
+        let default_track = TrackMetadata::default();
+        if self.tracks.iter().all(|track| *track == default_track) {
+            return output.write_all(&self.bytes);
+        }
         let mixed = self
             .tracks
             .iter()
             .any(|track| track.size == SectorSize::Narrow);
-        if !mixed
-            && self.tracks.iter().all(|track| {
-                track
-                    .sectors
-                    .iter()
-                    .all(|entry| *entry == SectorMetadata::default())
-            })
-        {
-            return output.write_all(&self.bytes);
-        }
         output.write_all(if mixed { MIXED_HEADER } else { IMAGE_HEADER })?;
         output.write_all(&self.bytes)?;
         let record_count = if mixed {

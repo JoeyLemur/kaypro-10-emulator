@@ -422,17 +422,23 @@ fn trace_boot(
             write_context(&mut output, last_fetch, machine.monitor_rom_selected(), 0)?;
         }
         nmi_asserted = nmi;
-        let received = machine.serial().received(SerialPort::Keyboard);
-        if received != keyboard_received {
-            keyboard_received = received;
-            write!(output, "{},keyboard-rx,,,sio1,", machine.elapsed_edges())?;
-            write_context(&mut output, last_fetch, machine.monitor_rom_selected(), 0)?;
-        }
-        let transmitted = machine.serial().transmitted(SerialPort::Keyboard);
-        if transmitted != keyboard_transmitted {
-            keyboard_transmitted = transmitted;
-            write!(output, "{},keyboard-tx,,,sio1,", machine.elapsed_edges())?;
-            write_context(&mut output, last_fetch, machine.monitor_rom_selected(), 0)?;
+        for (event, count, previous) in [
+            (
+                "keyboard-rx",
+                machine.serial().received(SerialPort::Keyboard),
+                &mut keyboard_received,
+            ),
+            (
+                "keyboard-tx",
+                machine.serial().transmitted(SerialPort::Keyboard),
+                &mut keyboard_transmitted,
+            ),
+        ] {
+            if count != *previous {
+                *previous = count;
+                write!(output, "{},{event},,,sio1,", machine.elapsed_edges())?;
+                write_context(&mut output, last_fetch, machine.monitor_rom_selected(), 0)?;
+            }
         }
         let Some(transfer) = transfer else { continue };
         match transfer.operation {
@@ -539,18 +545,19 @@ fn write_serial_summary(mut output: impl Write, machine: &Kaypro10) -> io::Resul
         }
         let [wr1, wr3, wr4, wr5] =
             [1, 3, 4, 5].map(|r| serial.write_register_value(port, r).unwrap());
+        write!(
+            output,
+            "# SIO {name}: WR1={wr1:02x} WR3={wr3:02x} WR4={wr4:02x} WR5={wr5:02x}, "
+        )?;
         if let Some(baud) = baud {
             writeln!(
                 output,
-                "# SIO {name}: WR1={wr1:02x} WR3={wr3:02x} WR4={wr4:02x} WR5={wr5:02x}, {baud:.3} baud, RX frames={}, TX frames={}",
+                "{baud:.3} baud, RX frames={}, TX frames={}",
                 serial.received(port),
                 serial.transmitted(port),
             )?;
         } else {
-            writeln!(
-                output,
-                "# SIO {name}: WR1={wr1:02x} WR3={wr3:02x} WR4={wr4:02x} WR5={wr5:02x}, baud latch unset",
-            )?;
+            writeln!(output, "baud latch unset")?;
         }
     }
     Ok(())

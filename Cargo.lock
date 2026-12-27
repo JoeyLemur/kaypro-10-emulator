@@ -80,6 +80,7 @@ version = "0.1.0"
 dependencies = [
  "emu198x-zilog-z80",
  "fontdue",
+ "libc",
  "sdl3",
  "serde",
  "serde_json",
