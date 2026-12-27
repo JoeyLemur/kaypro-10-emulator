@@ -97,6 +97,79 @@ fn track_flags_distinguish_mixed_density_and_keep_legacy_disk_wide_fm() {
     assert!(mixed.track(1, 0).unwrap().encoding == Encoding::Fm);
 }
 
+#[test]
+fn oversized_track_collapses_repeated_reads_and_keeps_late_sectors() {
+    let order = [10, 18, 13, 16, 11, 19, 14, 17, 12, 15];
+    let capture = order[..9]
+        .iter()
+        .chain(&order[..1])
+        .chain(&order[2..])
+        .map(|&number| (number, number, 0))
+        .collect::<Vec<_>>();
+    let disk = read(sector_capture(&capture).as_slice()).unwrap();
+    let track = disk.track(6, 1).unwrap();
+    assert!(
+        track
+            .sectors()
+            .iter()
+            .map(|sector| sector.id.number)
+            .eq(order)
+    );
+    assert_eq!(disk.as_bytes(), order.map(|number| [number; 512]).concat());
+
+    let mut imd = Vec::new();
+    disk.write_imd(&mut imd).unwrap();
+    let reloaded = FloppyDisk::from_imd(&imd).unwrap();
+    assert_eq!(reloaded.as_bytes(), disk.as_bytes());
+}
+
+#[test]
+fn fitting_track_keeps_identical_sector_records() {
+    let disk = read(sector_capture(&[(10, 0xe5, 0); 2]).as_slice()).unwrap();
+    assert_eq!(disk.track(6, 1).unwrap().sectors().len(), 2);
+    assert_eq!(disk.as_bytes(), [0xe5; 1024]);
+}
+
+#[test]
+fn oversized_track_rejects_repeated_ids_with_distinct_payloads_or_status() {
+    for variant in [(10, 0xff, 0), (10, 10, 2)] {
+        let mut capture = (10..20)
+            .map(|number| (number, number, 0))
+            .collect::<Vec<_>>();
+        capture.push(variant);
+        let error = read(sector_capture(&capture).as_slice()).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("sector fields exceed one revolution")
+        );
+    }
+}
+
+/// Create one double-density track with 512-byte sectors and two data encodings.
+fn sector_capture(sectors: &[(u8, u8, u8)]) -> Vec<u8> {
+    let header = [b'T', b'D', 0, 0, 21, 0, 0, 0, 0, 2];
+    let mut image = header.to_vec();
+    image.extend(checksum(&header).to_le_bytes());
+    let track = [sectors.len() as u8, 6, 1];
+    image.extend(track);
+    image.push(checksum(&track) as u8);
+    for (index, &(number, value, flags)) in sectors.iter().enumerate() {
+        let payload = [value; 512];
+        image.extend([6, 0, number, 2, flags, checksum(&payload) as u8]);
+        if index == 0 {
+            image.extend(513_u16.to_le_bytes());
+            image.push(0);
+            image.extend(payload);
+        } else {
+            image.extend(5_u16.to_le_bytes());
+            image.extend([1, 0, 1, value, value]);
+        }
+    }
+    image.push(END_OF_TRACKS);
+    image
+}
+
 /// Append a 128-byte sector with a head ID of zero, regardless of physical side.
 fn append_sector(image: &mut Vec<u8>, number: u8, flags: u8, data: &[u8], record: &[u8]) {
     image.extend([0, 0, number, 0, flags, checksum(data) as u8]);

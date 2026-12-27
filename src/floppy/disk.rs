@@ -37,6 +37,15 @@ impl Encoding {
         (REVOLUTION / self.byte_clocks()) as usize
     }
 
+    fn sector_bytes(self, id: &SectorId) -> usize {
+        self.data_start() + id.len() + 2
+    }
+
+    pub(super) fn spare_bytes<'a>(self, ids: impl Iterator<Item = &'a SectorId>) -> Option<usize> {
+        let fields: usize = ids.map(|id| self.sector_bytes(id)).sum();
+        self.track_bytes().checked_sub(self.first_id() + fields)
+    }
+
     fn gap_byte(self) -> u8 {
         match self {
             Self::Fm => 0xff,
@@ -163,23 +172,17 @@ pub(super) struct Track {
 impl Track {
     /// Generate positions in the order supplied by the image's sector map.
     pub(super) fn new(encoding: Encoding, mut sectors: Vec<Sector>) -> io::Result<Self> {
-        let first_id = encoding.first_id();
-        let fields: usize = sectors
-            .iter()
-            .map(|sector| encoding.data_start() + sector.id.len() + 2)
-            .sum();
         let spare = encoding
-            .track_bytes()
-            .checked_sub(first_id + fields)
+            .spare_bytes(sectors.iter().map(|sector| &sector.id))
             .ok_or_else(|| {
                 invalid_image("sector fields exceed one revolution at the drive's data rate")
             })?;
         let nominal_gap = if encoding == Encoding::Mfm { 32 } else { 27 };
         let gap = nominal_gap.min(spare / sectors.len().max(1));
-        let mut position = first_id;
+        let mut position = encoding.first_id();
         for sector in &mut sectors {
             sector.id_start = position;
-            position += encoding.data_start() + sector.id.len() + 2 + gap;
+            position += encoding.sector_bytes(&sector.id) + gap;
         }
         Ok(Self { encoding, sectors })
     }

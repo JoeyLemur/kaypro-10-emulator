@@ -75,8 +75,10 @@ loader uses per-track FM/MFM flags when explicit FM tracks are present.
 It uses the global FM flag for archives without explicit FM track marks.
 The Kaypro 10 G reload disk uses MFM data tracks and an extra FM track
 despite setting the global FM flag. The same drive rate and sector size
-limits apply as for ImageDisk. Advanced compression requires a
-single-volume TeleDisk 2.x archive.
+limits apply as for ImageDisk. When a TeleDisk track exceeds one
+revolution, identical records are collapsed in first-occurrence order
+by comparing sector IDs, data status, and decoded payloads.
+Advanced compression requires a single-volume TeleDisk 2.x archive.
 The signature also identifies TD0 on files whose length differs from
 the fixed raw size.
 [TeleDisk format notes](https://old-file-viewer.bobpritchett.com/docs/teledisk-format/) · [Mixed-density discussion in the ImageDisk manual](https://oldcomputers-ddns.org/public/pub/manuals/imd.pdf#page=40) · [Sydex track and sector flags](https://bitsavers.trailing-edge.com/pdf/sydex/Teledisk_1.05_Sep88.pdf#page=17) · [CP/M 2.2H boot](cpm-boot.md)
