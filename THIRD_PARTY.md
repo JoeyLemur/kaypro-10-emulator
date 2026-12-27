@@ -38,10 +38,20 @@ release. The Inter Project Authors distribute these fonts under the SIL Open
 Font License 1.1.
 [Inter 4.1 release](https://github.com/rsms/inter/releases/tag/v4.1) · [Bundled font license](assets/fonts/Inter-OFL.txt)
 
-Collect the applicable license texts and notices from the locked dependency
-sources when packaging an emulator release. Treat reference manuals, firmware,
-disk images, and conformance fixtures as separate works with their own terms
-and provenance.
+The macOS packager copies the SDL3, Inter, and locked macOS Cargo dependency
+notices into the app's `Contents/Resources/Licenses` directory. Treat
+reference manuals, firmware, disk images, and conformance fixtures as
+separate works with their own terms and provenance.
+
+The [macOS icon artwork](assets/macos/kaypro-icon.png) was created with
+the built-in imagegen tool using this prompt.
+
+> Create a square macOS Dock icon for a Kaypro 10 emulator: a front-facing
+> 1980s blue-gray metal portable computer, with a large glowing green CRT on
+> the left and a single horizontal floppy drive on the right, set inside a
+> dark teal rounded-square tile. Use bold shapes and restrained bevels that
+> read at 16 pixels. Leave a narrow transparent margin around the tile, with
+> genuinely transparent corners. No lettering, logos, keyboard, or watermark.
 
 ## Emu198x Z80 MIT notice
 

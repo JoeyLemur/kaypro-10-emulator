@@ -6,12 +6,14 @@ Windows and Linux are additional target platforms.
 
 ## Run the SDL3 frontend on macOS
 
-Follow the [Kaypro 10 user guide](docs/sdl3-frontend.md) to choose ROMs,
-boot CP/M, mount and save disks, capture printer output, or dial a TCP BBS.
+Build a native app bundle with Rust, Python 3, and Homebrew. Open it in
+Finder or drag it to Applications for regular use.
+[Kaypro 10 user guide](docs/sdl3-frontend.md)
 
 ```sh
 brew install sdl3 pkgconf
-cargo run --release --locked --features gui -- --gui
+python3 scripts/package-macos.py
+open "target/macos/Kaypro 10.app"
 ```
 
 ## Create blank disk images

@@ -699,6 +699,14 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
+
+    #[cfg(all(feature = "gui", target_os = "macos"))]
+    let arguments = (arguments.peek().is_none()
+        && env::current_exe().is_ok_and(|path| inside_app_bundle(&path)))
+    .then(|| OsString::from("--gui"))
+    .into_iter()
+    .chain(arguments);
+
     match run(arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -708,11 +716,36 @@ fn main() -> ExitCode {
     }
 }
 
+/// Finder and Dock launches supply no arguments to the bundled executable.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+fn inside_app_bundle(executable: &Path) -> bool {
+    executable.parent().is_some_and(|macos| {
+        macos.ends_with("Contents/MacOS")
+            && macos
+                .ancestors()
+                .nth(2)
+                .and_then(Path::extension)
+                .is_some_and(|extension| extension == "app")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use kayproemu::floppy::IMAGE_BYTES;
     use kayproemu::rom::ROM_SIZE;
+
+    #[cfg(all(feature = "gui", target_os = "macos"))]
+    #[test]
+    fn only_an_executable_inside_an_app_bundle_defaults_to_the_gui() {
+        assert!(inside_app_bundle(Path::new(
+            "/Applications/Kaypro 10.app/Contents/MacOS/kayproemu"
+        )));
+        assert!(!inside_app_bundle(Path::new("target/release/kayproemu")));
+        assert!(!inside_app_bundle(Path::new(
+            "/tmp/Kaypro 10/Contents/MacOS/kayproemu"
+        )));
+    }
 
     #[test]
     fn headless_discards_endpoint_output_without_changing_bus_or_counts() {

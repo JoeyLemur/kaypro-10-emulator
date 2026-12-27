@@ -2,12 +2,26 @@
 
 ## Install and start
 
-From the repository root, with Rust and Homebrew installed, run the following commands.
+From the repository root, run these commands with Rust, Python 3, and
+Homebrew installed. The packager uses the macOS command-line developer
+tools and builds for the native Rust architecture.
 
 ```sh
 brew install sdl3 pkgconf
-cargo run --release --locked --features gui -- --gui
+python3 scripts/package-macos.py
 ```
+
+In Finder, move **Kaypro 10.app** from `target/macos/` to Applications,
+then double-click it. To pin it, Control-click the running app's Dock icon
+and choose **Options → Keep in Dock**. The bundle includes SDL3 and uses ad
+hoc signing for local use. You can pass a new `.app` path to the packager
+when building another copy.
+
+For a Terminal launch from the repository, use
+`cargo run --release --locked --features gui -- --gui`. Both launch methods
+use the same settings file.
+
+On first launch, select the ROMs and disk images you have on the Mac.
 
 1. Open **Machine → Boot ROM…** and select your monitor ROM.
 2. Open **Machine → Character ROM…** and select `81-187.u31` (4 KiB).
@@ -112,6 +126,14 @@ address. Use **Modem → Hang Up** to end the call.
 [Virtual modem setup and Hayes commands](virtual-modem.md)
 
 ## macOS verification
+
+On Apple Silicon, macOS Launch Services opened the ad hoc signed app with
+no arguments. An instrumented bundle built with the same packager restored
+`81-302.u42`, `81-187.u31`, and the saved CP/M 2.2H Winchester. At `A0>`,
+`TYPE READY.TXT` read the file from the previous session. The renderer
+reported a 2× drawable, and the settings and disk hashes matched before
+and after launch. The installed app's icon contains ten Finder and Dock
+representations, from 16 to 1024 pixels, with transparent corners.
 
 <details>
 <summary>Reproduce the two-ROM boot and save check</summary>
