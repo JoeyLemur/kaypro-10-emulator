@@ -94,6 +94,7 @@ enum Link {
 /// The GUI endpoint. Guest framing and status latches still belong to the SIO.
 pub(super) struct VirtualModem {
     mode: ModemMode,
+    attached_after: Option<u64>,
     profile: Profile,
     link: Link,
     line: Vec<u8>,
@@ -109,6 +110,7 @@ impl VirtualModem {
     pub(super) fn new(mode: ModemMode) -> Self {
         Self {
             mode,
+            attached_after: None,
             profile: Profile::default(),
             link: Link::Idle,
             line: Vec::new(),
@@ -150,10 +152,11 @@ impl VirtualModem {
     }
 
     /// Change wire protocols between calls and clear unfinished commands.
-    pub(super) fn set_mode(&mut self, mode: ModemMode) {
+    pub(super) fn set_mode(&mut self, mode: ModemMode, edge: u64) {
         if self.mode != mode {
             self.hang_up();
             self.mode = mode;
+            self.attached_after = Some(edge);
             self.line.clear();
             self.line_overflow = false;
             if mode.is_off() {
@@ -174,6 +177,9 @@ impl VirtualModem {
     /// Exchange only the modem connector's bytes and signals at a frame boundary.
     pub(super) fn pump(&mut self, serial: &mut SerialPorts, edge: u64, now: Instant) {
         if self.mode.is_off() {
+            // The guest may transmit with CTS low when auto enables are off.
+            // Discard frames for the disconnected endpoint on every pump.
+            while serial.take_transmitted(PORT).is_some() {}
             self.set_pins(serial, false, false);
             return;
         }
@@ -189,7 +195,13 @@ impl VirtualModem {
         while self.can_send()
             && let Some(frame) = serial.take_transmitted_frame(PORT)
         {
-            self.send(frame, now);
+            // The shift register can finish a byte from before the mode change.
+            if self
+                .attached_after
+                .is_none_or(|edge| frame.start_edge > edge)
+            {
+                self.send(frame, now);
+            }
         }
         // Resolve idle timers after draining completed TX. A frame still
         // shifting ends the wire silence at its start, before it can be read.
@@ -728,6 +740,31 @@ mod tests {
             start_edge: edge,
             end_edge: edge + 1,
         }
+    }
+
+    #[test]
+    fn disabled_modem_drains_output_and_ignores_a_frame_already_shifting_on_attach() {
+        let mut modem = VirtualModem::new(ModemMode::Off);
+        let mut machine = guest_transmitter(0x0e, b"XXXAT\r");
+        let now = Instant::now();
+        for count in 1..=2 {
+            let edge = run_to_tx(&mut machine, count);
+            modem.pump(machine.serial_mut(), edge, now);
+            assert_eq!(machine.serial_mut().take_transmitted_frame(PORT), None);
+        }
+
+        let edge = machine.elapsed_edges();
+        assert_eq!(machine.serial().transmit_start_edge(PORT), Some(edge));
+        modem.set_mode(ModemMode::Raw, edge);
+        let edge = run_to_tx(&mut machine, 6);
+        modem.pump(machine.serial_mut(), edge, now);
+
+        // Only AT echoes and returns OK. The in-flight X belonged to the
+        // disconnected endpoint and would otherwise turn AT into an error.
+        assert_eq!(
+            machine.serial().pending_receive(PORT),
+            b"AT\r\r\nOK\r\n".len()
+        );
     }
 
     #[test]

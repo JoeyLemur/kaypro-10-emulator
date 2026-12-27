@@ -453,12 +453,18 @@ impl FloppyDisk {
                 continue;
             }
             if bytes[offset] == 0xfe {
+                if id.is_some() {
+                    return false;
+                }
                 id = bytes.get(offset + 1..offset + 7).and_then(|field| {
                     let ordinal = field[2].checked_sub(head * SECTORS)?;
                     (ordinal < SECTORS
                         && field == raw_id(cylinder, head, ordinal).field(Encoding::Mfm))
                     .then_some(ordinal)
                 });
+                if id.is_none() {
+                    return false;
+                }
                 offset += 7;
             } else if matches!(bytes[offset], 0xf8 | 0xfb) {
                 let Some(ordinal) = id.take() else {
@@ -479,7 +485,7 @@ impl FloppyDisk {
                 offset += 1;
             }
         }
-        if sectors.iter().any(Option::is_none) {
+        if id.is_some() || sectors.iter().any(Option::is_none) {
             return false;
         }
         // Raw tracks retain their numeric payload slots even when their IDs

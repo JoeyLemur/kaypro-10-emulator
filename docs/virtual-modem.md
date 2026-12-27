@@ -4,7 +4,10 @@ The SDL3 frontend attaches a virtual Hayes modem to the Kaypro 10's
 **Serial Data/Modem** port. Click **Modem** and choose
 **Raw TCP** or **Telnet** to match the BBS. The GUI remembers that choice.
 Use the same control to hang up, disable the modem, or change protocols.
-Changing protocols ends the current call.
+Changing protocols ends the current call. When the modem is disabled, the
+GUI discards completed output on this connector. A frame that began before
+the modem was enabled or the protocol changed belongs to the previous
+endpoint and is discarded at completion.
 
 In a CP/M communications program, select the Kaypro 10 Serial Data port
 and start with 1200 baud, eight data bits, no parity, and one stop bit.

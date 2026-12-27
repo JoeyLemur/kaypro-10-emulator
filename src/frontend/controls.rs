@@ -164,18 +164,8 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         self.preferences.update(|saved| saved.modem = mode);
-        if self.modem.mode().is_off()
-            && !mode.is_off()
-            && let Some(machine) = &mut self.machine
-        {
-            // Bytes sent before attaching the virtual modem cannot start a call.
-            while machine
-                .serial_mut()
-                .take_transmitted(SerialPort::Modem)
-                .is_some()
-            {}
-        }
-        self.modem.set_mode(mode);
+        let edge = self.machine.as_ref().map_or(0, Kaypro10::elapsed_edges);
+        self.modem.set_mode(mode, edge);
         Ok(())
     }
 
@@ -194,21 +184,6 @@ impl<'a> Session<'a> {
     pub(super) fn stop_captures(&mut self) -> io::Result<()> {
         self.stop_capture(PrinterPort::Parallel)
             .and(self.stop_capture(PrinterPort::Serial))
-    }
-
-    /// Protect an active capture from writes through another handle to its file.
-    fn check_capture_destination(&self, path: &Path, mode: CaptureMode) -> io::Result<()> {
-        if !matches!(mode, CaptureMode::New) {
-            for capture in self.captures.iter().flatten() {
-                if capture.uses_file(path)? {
-                    return Err(io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        format!("{} is already open for printer capture", path.display()),
-                    ));
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Export the mounted Winchester, or the selected image before the first boot.
@@ -552,11 +527,12 @@ impl Picker {
             }
             FileChoice::Capture(port, mode) => {
                 let path = std::path::absolute(path)?;
-                session.check_capture_destination(&path, mode)?;
                 if !matches!(mode, CaptureMode::Overwrite)
                     || confirm_capture_overwrite(window, &path)?
                 {
-                    session.captures[port as usize] = Some(PrinterCapture::open(port, path, mode)?);
+                    let capture =
+                        PrinterCapture::open(port, path, mode, session.captures.iter().flatten())?;
+                    session.captures[port as usize] = Some(capture);
                 }
             }
             FileChoice::SaveWinchester { quit } => {
@@ -1065,7 +1041,7 @@ mod tests {
     }
 
     #[test]
-    fn captures_both_printers_and_leaves_modem_bytes_queued() {
+    fn captures_both_printers_while_disabled_modem_discards_its_output() {
         let directory = tempfile::tempdir().unwrap();
         let boot = directory.path().join("boot.u42");
         let character = directory.path().join("character.u31");
@@ -1102,18 +1078,31 @@ mod tests {
         let preferences = Preferences::load(directory.path().join("settings.json"), &mut notices);
         let mut session = Session::new(&options, preferences, &mut notices).unwrap();
         session.captures[PrinterPort::Parallel as usize] = Some(
-            PrinterCapture::open(PrinterPort::Parallel, parallel.clone(), CaptureMode::New)
-                .unwrap(),
+            PrinterCapture::open(
+                PrinterPort::Parallel,
+                parallel.clone(),
+                CaptureMode::New,
+                std::iter::empty(),
+            )
+            .unwrap(),
         );
-        assert_eq!(
-            session
-                .check_capture_destination(&parallel, CaptureMode::Overwrite)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::AlreadyExists,
-        );
+        let alias_error = PrinterCapture::open(
+            PrinterPort::Serial,
+            parallel.clone(),
+            CaptureMode::Overwrite,
+            session.captures.iter().flatten(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(alias_error.kind(), io::ErrorKind::AlreadyExists);
         session.captures[PrinterPort::Serial as usize] = Some(
-            PrinterCapture::open(PrinterPort::Serial, serial.clone(), CaptureMode::New).unwrap(),
+            PrinterCapture::open(
+                PrinterPort::Serial,
+                serial.clone(),
+                CaptureMode::New,
+                session.captures.iter().flatten(),
+            )
+            .unwrap(),
         );
 
         session.advance(500).unwrap();
@@ -1125,9 +1114,10 @@ mod tests {
         assert!(session.capture(PrinterPort::Parallel).is_some());
         let machine = session.machine.as_mut().unwrap();
         assert_eq!(machine.serial().status(SerialPort::Modem) & 0x20, 0);
+        assert_eq!(machine.serial().transmitted(SerialPort::Modem), 1);
         assert_eq!(
             machine.serial_mut().take_transmitted(SerialPort::Modem),
-            Some(b'M')
+            None
         );
     }
 

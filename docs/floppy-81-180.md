@@ -80,11 +80,13 @@ The command model covers Type I positioning and verification, single and
 multiple Read/Write Sector, Read Address, Read Track, and Force
 Interrupt. Read Track streams the generated layout. Write Track decodes
 the MFM format tokens and commits a complete track on raw media if the
-result fits the raw Kaypro geometry. It retains the formatted sector ID
-order for subsequent reads while generating standard gaps. Sector writes,
-deleted-data marks, and changes in interleave update the mounted copy in
-memory. The CLI
-opens the input image read-only and discards changes on exit.
+result fits the raw Kaypro geometry. Each of the ten expected sector IDs
+must occur once and have a complete data field. A malformed or unmatched
+ID reports Write Fault and leaves the mounted track intact. A successful
+format retains sector ID order for subsequent reads and generates standard
+gaps. Sector writes, deleted-data marks, and changes in interleave update
+the mounted copy in memory. The CLI opens the input image read-only and
+discards changes on exit.
 
 ## Monitor boot verification
 

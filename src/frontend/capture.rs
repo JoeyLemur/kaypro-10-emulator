@@ -1,6 +1,6 @@
 //! Stream raw guest printer bytes to host files while captures are active.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -37,21 +37,56 @@ pub(super) struct PrinterCapture {
 }
 
 impl PrinterCapture {
-    /// Open only the selected kind of destination. New files are exclusive.
-    pub(super) fn open(port: PrinterPort, path: PathBuf, mode: CaptureMode) -> io::Result<Self> {
+    /// Open without truncation, compare open handles, then apply the operation.
+    pub(super) fn open<'a>(
+        port: PrinterPort,
+        path: PathBuf,
+        mode: CaptureMode,
+        active: impl IntoIterator<Item = &'a Self>,
+    ) -> io::Result<Self> {
         let open = || -> io::Result<File> {
             let mut options = OpenOptions::new();
-            if !matches!(mode, CaptureMode::New) && !fs::metadata(&path)?.is_file() {
+            // Reject special files before opening them, which could otherwise
+            // block on a FIFO. Validate the opened handle again below.
+            if !matches!(mode, CaptureMode::New) && !std::fs::metadata(&path)?.is_file() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Choose a regular file for the capture",
                 ));
             }
             match mode {
-                CaptureMode::New => options.write(true).create_new(true).open(&path),
-                CaptureMode::Append => options.append(true).open(&path),
-                CaptureMode::Overwrite => options.write(true).truncate(true).open(&path),
+                CaptureMode::New => {
+                    options.write(true).create_new(true);
+                }
+                CaptureMode::Append => {
+                    options.append(true);
+                }
+                CaptureMode::Overwrite => {
+                    options.write(true);
+                }
             }
+            let file = options.open(&path)?;
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Choose a regular file for the capture",
+                ));
+            }
+            // create_new cannot refer to an already-open file.
+            if !matches!(mode, CaptureMode::New) {
+                for capture in active {
+                    if file_identity(&file)? == file_identity(capture.output.get_ref())? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            "File is already open for printer capture",
+                        ));
+                    }
+                }
+            }
+            if matches!(mode, CaptureMode::Overwrite) {
+                file.set_len(0)?;
+            }
+            Ok(file)
         };
         let file = open().map_err(|error| capture_error(port, &path, error))?;
         Ok(Self {
@@ -63,25 +98,6 @@ impl PrinterCapture {
 
     pub(super) fn path(&self) -> &Path {
         &self.path
-    }
-
-    /// Guard against one capture truncating a file already open in the other.
-    pub(super) fn uses_file(&self, path: &Path) -> io::Result<bool> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-
-            let opened = self.output.get_ref().metadata()?;
-            let selected = fs::metadata(path)?;
-            Ok((opened.dev(), opened.ino()) == (selected.dev(), selected.ino()))
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(self.path == path
-                || fs::canonicalize(path).ok().is_some_and(|selected| {
-                    fs::canonicalize(&self.path).is_ok_and(|opened| opened == selected)
-                }))
-        }
     }
 
     /// Drain an endpoint every frame. An I/O error closes only its capture.
@@ -123,6 +139,56 @@ impl PrinterCapture {
     }
 }
 
+/// Identify the opened file itself, including when its name has changed.
+#[cfg(unix)]
+fn file_identity(file: &File) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = file.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn file_identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    let mut information = FILE_ID_INFO::default();
+    // The file owns a live Windows handle and the output struct is initialized
+    // and valid for the duration of the call.
+    let success = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&mut information as *mut FILE_ID_INFO).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if success == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if information.FileId.Identifier == [0; 16] {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Filesystem does not provide a usable file identity",
+        ));
+    }
+    Ok((
+        information.VolumeSerialNumber,
+        information.FileId.Identifier,
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_identity(_: &File) -> io::Result<(u64, u64)> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "File identity is unavailable on this platform",
+    ))
+}
+
 fn capture_error(port: PrinterPort, path: &Path, error: io::Error) -> io::Error {
     io::Error::new(
         error.kind(),
@@ -133,6 +199,48 @@ fn capture_error(port: PrinterPort, path: &Path, error: io::Error) -> io::Error 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rejects_hardlink_to_open_capture_after_rename_and_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = directory.path().join("original.prn");
+        let renamed = directory.path().join("renamed.prn");
+        let alias = directory.path().join("alias.prn");
+        let mut capture = PrinterCapture::open(
+            PrinterPort::Parallel,
+            original.clone(),
+            CaptureMode::New,
+            [],
+        )
+        .unwrap();
+        capture.record(b"original output".iter().copied()).unwrap();
+        fs::rename(&original, &renamed).unwrap();
+        fs::hard_link(&renamed, &alias).unwrap();
+        fs::write(&original, b"replacement").unwrap();
+
+        for mode in [CaptureMode::Overwrite, CaptureMode::Append] {
+            let error = PrinterCapture::open(PrinterPort::Serial, alias.clone(), mode, [&capture])
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&renamed).unwrap(), b"original output");
+            assert_eq!(fs::read(&alias).unwrap(), b"original output");
+        }
+        let replacement = PrinterCapture::open(
+            PrinterPort::Serial,
+            original.clone(),
+            CaptureMode::Append,
+            [&capture],
+        )
+        .unwrap();
+        replacement.finish().unwrap();
+        capture.record(b" continued".iter().copied()).unwrap();
+        capture.finish().unwrap();
+        assert_eq!(fs::read(renamed).unwrap(), b"original output continued");
+        assert_eq!(fs::read(original).unwrap(), b"replacement");
+    }
 
     #[test]
     fn new_append_and_overwrite_preserve_raw_printer_bytes() {
@@ -140,17 +248,19 @@ mod tests {
         let path = directory.path().join("printer output.prn");
         let first = [0x1b, 0, b'\r', b'\n'];
         let mut new =
-            PrinterCapture::open(PrinterPort::Parallel, path.clone(), CaptureMode::New).unwrap();
+            PrinterCapture::open(PrinterPort::Parallel, path.clone(), CaptureMode::New, [])
+                .unwrap();
         new.record(first.into_iter()).unwrap();
         new.finish().unwrap();
-        let error = PrinterCapture::open(PrinterPort::Parallel, path.clone(), CaptureMode::New)
+        let error = PrinterCapture::open(PrinterPort::Parallel, path.clone(), CaptureMode::New, [])
             .err()
             .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&path).unwrap(), first);
 
         let mut append =
-            PrinterCapture::open(PrinterPort::Serial, path.clone(), CaptureMode::Append).unwrap();
+            PrinterCapture::open(PrinterPort::Serial, path.clone(), CaptureMode::Append, [])
+                .unwrap();
         append.record([b'A', 0x0c].into_iter()).unwrap();
         append.finish().unwrap();
         assert_eq!(
@@ -158,9 +268,13 @@ mod tests {
             [0x1b, 0, b'\r', b'\n', b'A', 0x0c]
         );
 
-        let mut overwrite =
-            PrinterCapture::open(PrinterPort::Serial, path.clone(), CaptureMode::Overwrite)
-                .unwrap();
+        let mut overwrite = PrinterCapture::open(
+            PrinterPort::Serial,
+            path.clone(),
+            CaptureMode::Overwrite,
+            [],
+        )
+        .unwrap();
         overwrite.record([0x80].into_iter()).unwrap();
         overwrite.finish().unwrap();
         assert_eq!(fs::read(path).unwrap(), [0x80]);

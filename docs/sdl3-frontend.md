@@ -116,9 +116,12 @@ reopen the save-and-quit flow. [SDL render events](https://wiki.libsdl.org/SDL3/
 Open **Capture** and choose **Capture parallel printer…** or
 **Capture serial printer…**. Both offer **New File**, **Append**, and
 **Overwrite**. **Append** adds bytes to an existing file. **Overwrite** asks
-for confirmation before replacing the selected file's contents. Use separate
-files to capture both printers at the same time. The menu shows each active
-destination under **Stop parallel capture** or **Stop serial capture**.
+for confirmation before replacing the selected file's contents. On macOS,
+Linux, and Windows, the emulator compares the identity of the open files
+before appending or truncating. Alternate names and hard links to an active
+capture are rejected. Use separate files to capture both printers at the
+same time. The menu shows each active destination under
+**Stop parallel capture** or **Stop serial capture**.
 Captures stay active across an emulator reset and close on normal quit.
 
 Both printer endpoints stay ready when capture is off. The files contain
@@ -140,6 +143,12 @@ captures active, jobs sent to `TTY:` and `LPT:` went to separate files.
 Stopping, appending, and overwriting the serial capture left the parallel
 file intact. The checks used automated dialog responses and opened both
 native serial capture pickers separately.
+
+A regression renames an active capture, creates a hard link to it, and
+reuses the original path for a different file. The checks reject append
+and overwrite through the hard link, leave the captured bytes intact, and
+allow the distinct replacement. The capture module and these tests
+type-check for Windows x86-64. The regression ran on macOS.
 
 ## Boot either monitor
 

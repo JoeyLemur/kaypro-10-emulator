@@ -29,6 +29,10 @@ published crate is `90323c8d63f51eb7af7ba102ec51cd227efbba41`.
 The macOS frontend links to the SDL3 installation reported by pkg-config.
 [Rust SDL3 binding license](https://docs.rs/crate/sdl3/0.24.0) · [SDL license](https://www.libsdl.org/license.php)
 
+The Windows GUI uses `windows-sys` 0.61.2 to identify open printer capture
+files by volume and file ID before applying **Append** or **Overwrite**.
+[Windows file identity](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)
+
 The GUI bundles Inter Regular and Inter Medium from the official Inter 4.1
 release. The Inter Project Authors distribute these fonts under the SIL Open
 Font License 1.1.

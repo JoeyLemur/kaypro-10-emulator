@@ -251,6 +251,71 @@ fn formats_a_canonical_track_and_reads_it_back_until_index() {
 }
 
 #[test]
+fn rejects_extra_or_invalid_format_ids_without_mutating_the_disk() {
+    // A trailing ID, an ID displaced by another, and an invalid ID must all
+    // reject the entire operation, even when ten complete sectors follow.
+    for variant in 0..6 {
+        let case = variant % 3;
+        let dirty = variant >= 3;
+        let mut disk = FloppyDisk::from_bytes(vec![0x22; IMAGE_BYTES]).unwrap();
+        if dirty {
+            disk.write_sector(0, 0, 0, &[0x33; SECTOR_BYTES], false);
+        }
+        let original = disk.as_bytes().to_vec();
+        let mut fdc = controller();
+        fdc.insert_disk(disk);
+        let mut format = vec![0x4e; 128];
+        let extra = [
+            0xf5,
+            0xf5,
+            0xf5,
+            0xfe,
+            0,
+            0,
+            if case == 2 { 99 } else { 0 },
+            2,
+            0xf7,
+        ];
+        if case != 0 {
+            format.extend(extra);
+        }
+        for ordinal in 0..SECTORS {
+            format.extend([0; 12]);
+            format.extend([0xf5, 0xf5, 0xf5, 0xfe, 0, 0, ordinal, 2, 0xf7]);
+            format.extend([0x4e; 22]);
+            format.extend([0; 12]);
+            format.extend([0xf5, 0xf5, 0xf5, 0xf8]);
+            format.extend([ordinal + 0x40; SECTOR_BYTES]);
+            format.push(0xf7);
+            format.extend([0x4e; 32]);
+        }
+        if case == 0 {
+            format.extend(extra);
+        }
+        format.resize(TRACK_BYTES - usize::from(SECTORS) * 2 - 1, 0x4e);
+        fdc.write_register(0, 0xf0);
+        for byte in format {
+            clock_until(&mut fdc, REVOLUTION, Wd1793::drq);
+            fdc.write_register(3, byte);
+        }
+        clock_until(&mut fdc, 2 * BYTE_CLOCKS, Wd1793::intrq);
+        assert_eq!(fdc.read_register(0), DELETED_OR_WRITE_FAULT, "case {case}");
+        let disk = fdc.disk().unwrap();
+        assert_eq!(disk.has_changes(), dirty, "variant {variant}");
+        assert_eq!(disk.as_bytes(), original, "case {case}");
+        assert!(disk.can_write_raw(), "case {case}");
+        let ids: Vec<_> = disk
+            .track(0, 0)
+            .unwrap()
+            .sectors()
+            .iter()
+            .map(|sector| sector.id.number)
+            .collect();
+        assert_eq!(ids, (0..SECTORS).collect::<Vec<_>>(), "case {case}");
+    }
+}
+
+#[test]
 fn formatted_interleave_survives_imd_export_and_remount() {
     let mut fdc = controller();
     fdc.insert_disk(FloppyDisk::from_bytes(vec![0; IMAGE_BYTES]).unwrap());
