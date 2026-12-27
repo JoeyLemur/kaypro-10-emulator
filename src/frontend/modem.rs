@@ -9,8 +9,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kayproemu::cpu::CPU_EDGES_PER_SECOND;
-use kayproemu::serial::{SerialPort, SerialPorts, TransmittedFrame};
+use kaypro_10_emulator::cpu::CPU_EDGES_PER_SECOND;
+use kaypro_10_emulator::serial::{SerialPort, SerialPorts, TransmittedFrame};
 use serde::{Deserialize, Serialize};
 
 use telnet::Telnet;
@@ -750,8 +750,8 @@ fn guard_edges(profile: &Profile) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kayproemu::machine::Kaypro10;
-    use kayproemu::rom::{ROM_SIZE, RomImages};
+    use kaypro_10_emulator::machine::Kaypro10;
+    use kaypro_10_emulator::rom::{ROM_SIZE, RomImages};
     use std::net::{Shutdown, TcpListener};
 
     /// Pair a nonblocking modem socket with a peer that has a bounded read.

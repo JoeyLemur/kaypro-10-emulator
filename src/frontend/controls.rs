@@ -14,11 +14,11 @@ use sdl3::messagebox::{
 };
 use sdl3::video::Window;
 
-use kayproemu::floppy::FloppyDisk;
-use kayproemu::machine::Kaypro10;
-use kayproemu::rom::{MonitorRom, ROM_SIZE, RomImages, load_character_rom};
-use kayproemu::serial::SerialPort;
-use kayproemu::winchester::WinchesterDisk;
+use kaypro_10_emulator::floppy::FloppyDisk;
+use kaypro_10_emulator::machine::Kaypro10;
+use kaypro_10_emulator::rom::{MonitorRom, ROM_SIZE, RomImages, load_character_rom};
+use kaypro_10_emulator::serial::SerialPort;
+use kaypro_10_emulator::winchester::WinchesterDisk;
 
 use super::{
     DiskActivity,
@@ -961,9 +961,9 @@ pub(super) fn report_settings_notices(window: &Window, notices: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kayproemu::floppy::IMAGE_BYTES;
-    use kayproemu::rom::UNIVERSAL_ROM_SIZE;
-    use kayproemu::winchester::IMAGE_BYTES as WINCHESTER_BYTES;
+    use kaypro_10_emulator::floppy::IMAGE_BYTES;
+    use kaypro_10_emulator::rom::UNIVERSAL_ROM_SIZE;
+    use kaypro_10_emulator::winchester::IMAGE_BYTES as WINCHESTER_BYTES;
 
     #[test]
     fn gui_counts_transmissions_without_buffering_unused_serial_output() {

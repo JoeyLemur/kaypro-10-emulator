@@ -1,6 +1,6 @@
-# Kayproemu documentation
+# kaypro-10-emulator documentation
 
-Start with the top-level guides to build Kayproemu and launch it on your
+Start with the top-level guides to build kaypro-10-emulator and launch it on your
 platform. The desktop frontend has been exercised on macOS. The Debian
 and Windows GUI instructions are untested.
 [Build guide](../BUILD.md) · [Usage guide](../USAGE.md)

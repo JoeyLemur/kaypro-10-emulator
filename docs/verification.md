@@ -31,13 +31,13 @@ work=$(mktemp -d)
 cp /path/to/cpm2h.hd "$work/81-302.hd"
 cp /path/to/kaypro10.hd "$work/81-478.hd"
 
-target/release/kayproemu --gui \
+target/release/kaypro-10-emulator --gui \
   --boot-rom roms/81-302.u42 --character-rom roms/81-187.u31 \
   --hard-disk "$work/81-302.hd" \
   --floppy disks/k10hdiag.img --floppy-at 65000000 \
   --save-hard-disk "$work/81-302-checked.hd"
 
-target/release/kayproemu --gui \
+target/release/kaypro-10-emulator --gui \
   --boot-rom roms/81-478.u42 --character-rom roms/81-187.u31 \
   --hard-disk "$work/81-478.hd" \
   --floppy disks/k10udiag.img --floppy-at 70000000 \

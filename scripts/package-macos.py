@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "Kaypro 10"
-EXECUTABLE = "kayproemu"
+EXECUTABLE = "kaypro-10-emulator"
 SDL = "libSDL3.0.dylib"
 BUNDLED_SDL = f"@executable_path/../Frameworks/{SDL}"
 NOTICE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
@@ -137,7 +137,7 @@ def package_app(destination):
                 "CFBundleDisplayName": APP_NAME,
                 "CFBundleExecutable": EXECUTABLE,
                 "CFBundleIconFile": "Kaypro10.icns",
-                "CFBundleIdentifier": "org.kayproemu.kaypro10",
+                "CFBundleIdentifier": "org.kaypro-10-emulator.kaypro10",
                 "CFBundleName": APP_NAME,
                 "CFBundlePackageType": "APPL",
                 "CFBundleShortVersionString": package["version"],

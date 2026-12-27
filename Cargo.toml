@@ -1,5 +1,5 @@
 [package]
-name = "kayproemu"
+name = "kaypro-10-emulator"
 version = "0.1.0"
 edition = "2024"
 description = "Kaypro 10 emulator"

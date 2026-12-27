@@ -28,7 +28,7 @@ cpm_keys() {
 }
 
 kaypro_diag() {
-  target/release/kayproemu \
+  target/release/kaypro-10-emulator \
     --boot-rom roms/81-302.u42 \
     --character-rom roms/81-187.u31 \
     --hard-disk "$cpm_disk" \

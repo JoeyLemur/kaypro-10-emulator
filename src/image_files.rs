@@ -6,7 +6,7 @@ use std::path::Path;
 
 use tempfile::NamedTempFile;
 
-use kayproemu::{floppy, winchester};
+use kaypro_10_emulator::{floppy, winchester};
 
 /// Raw media layouts supported by the Kaypro 10 drives.
 #[derive(Clone, Copy)]

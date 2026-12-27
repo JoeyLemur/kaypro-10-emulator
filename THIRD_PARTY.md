@@ -1,9 +1,9 @@
 # Third-party notices
 
-Kayproemu uses Cargo dependencies for the CPU core, temporary files, and the
+kaypro-10-emulator uses Cargo dependencies for the CPU core, temporary files, and the
 optional SDL3 bindings, GUI settings, and font rasterization. `Cargo.lock`
 records the exact releases and registry checksums.
-The CPU adapter, timing programs and SDL3 frontend were written for Kayproemu.
+The CPU adapter, timing programs and SDL3 frontend were written for kaypro-10-emulator.
 
 | Crates | Published license |
 | --- | --- |
@@ -22,7 +22,7 @@ The CPU adapter, timing programs and SDL3 frontend were written for Kayproemu.
 | `memchr` | Unlicense OR MIT |
 | `zmij` | MIT |
 
-Kayproemu uses the MIT option for the CPU core. The source revision for the
+kaypro-10-emulator uses the MIT option for the CPU core. The source revision for the
 published crate is `90323c8d63f51eb7af7ba102ec51cd227efbba41`.
 [Pinned upstream source and license files](https://github.com/emu198x/zilog-z80/tree/90323c8d63f51eb7af7ba102ec51cd227efbba41)
 

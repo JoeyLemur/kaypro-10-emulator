@@ -19,9 +19,9 @@ use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{BlendMode, Canvas, FRect, ScaleMode, Texture, TextureCreator, create_renderer};
 use sdl3::video::{Window, WindowContext};
 
-use kayproemu::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
-use kayproemu::serial::SerialPort;
-use kayproemu::video::Video;
+use kaypro_10_emulator::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
+use kaypro_10_emulator::serial::SerialPort;
+use kaypro_10_emulator::video::Video;
 
 use crate::Options;
 use crate::image_files::export_winchester;
@@ -64,7 +64,7 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
     let sdl = sdl3::init().map_err(sdl_error)?;
     let video = sdl.video().map_err(sdl_error)?;
     let mut notices = Vec::new();
-    let preferences = match sdl3::filesystem::get_pref_path("Kayproemu", "Kaypro 10") {
+    let preferences = match sdl3::filesystem::get_pref_path(env!("CARGO_PKG_NAME"), "Kaypro 10") {
         Ok(directory) => Preferences::load(directory.join("settings.json"), &mut notices),
         Err(error) => Preferences::without_storage(error, &mut notices),
     };
@@ -517,8 +517,8 @@ mod tests {
 
     #[test]
     fn paused_display_still_exports_unsaved_winchester_on_quit() {
-        use kayproemu::rom::{ROM_SIZE, RomImages};
-        use kayproemu::winchester::{IMAGE_BYTES, WinchesterDisk};
+        use kaypro_10_emulator::rom::{ROM_SIZE, RomImages};
+        use kaypro_10_emulator::winchester::{IMAGE_BYTES, WinchesterDisk};
 
         // Boot a small writer so the recovery path must export a dirty image.
         let program = [

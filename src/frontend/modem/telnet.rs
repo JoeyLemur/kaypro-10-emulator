@@ -1,6 +1,6 @@
 //! Telnet framing and the options used by interactive BBS sessions.
 
-use kayproemu::cpu::CPU_EDGES_PER_SECOND;
+use kaypro_10_emulator::cpu::CPU_EDGES_PER_SECOND;
 use std::collections::VecDeque;
 
 const IAC: u8 = 255;

@@ -519,7 +519,7 @@ fn draw_footer(
     let edge = session
         .machine
         .as_ref()
-        .map_or(0, kayproemu::machine::Kaypro10::elapsed_edges);
+        .map_or(0, kaypro_10_emulator::machine::Kaypro10::elapsed_edges);
     let capture_label = match status.captures {
         [Some(_), Some(_)] => Some(Cow::Borrowed("Parallel + serial")),
         [Some(path), None] | [None, Some(path)] => Some(filename(path)),

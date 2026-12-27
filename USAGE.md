@@ -1,4 +1,4 @@
-# Kayproemu usage
+# kaypro-10-emulator usage
 
 Run the shell commands from the repository root after building the app or
 command-line executable. [Build instructions](BUILD.md)
@@ -16,7 +16,7 @@ Control-click the running app's Dock icon and choose **Options → Keep in
 Dock**.
 
 If you built the standalone GUI executable, launch it with
-`target/release/kayproemu --gui`. Both launch methods use the same saved ROM
+`target/release/kaypro-10-emulator --gui`. Both launch methods use the same saved ROM
 and Winchester selections. [Select ROMs and boot CP/M](docs/sdl3-frontend.md#install-and-start)
 
 ## Run the SDL3 frontend on Debian Linux
@@ -25,28 +25,28 @@ and Winchester selections. [Select ROMs and boot CP/M](docs/sdl3-frontend.md#ins
 Debian GUI build. [Debian build instructions](BUILD.md#debian-linux-gui-build)
 
 ```sh
-./target/release/kayproemu --gui
+./target/release/kaypro-10-emulator --gui
 ```
 
-The settings file defaults to `~/.local/share/Kayproemu/Kaypro 10/settings.json`.
+The settings file defaults to `~/.local/share/kaypro-10-emulator/Kaypro 10/settings.json`.
 When `XDG_DATA_HOME` is set, SDL uses it as the base directory.
 [SDL preference directory on Linux](https://github.com/libsdl-org/SDL/blob/release-3.2.10/src/filesystem/unix/SDL_sysfilesystem.c#L242-L289)
 
 ## Run the SDL3 frontend on Windows
 
 **Untested procedure.** Start the Windows x64 GUI build from PowerShell.
-Keep `SDL3.dll` in the same directory as `kayproemu.exe`.
+Keep `SDL3.dll` in the same directory as `kaypro-10-emulator.exe`.
 [Windows build instructions](BUILD.md#windows-x64-gui-build) · [Windows DLL search order](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-search-order#standard-search-order-for-unpackaged-apps)
 
 ```powershell
-.\target\x86_64-pc-windows-msvc\release\kayproemu.exe --gui
+.\target\x86_64-pc-windows-msvc\release\kaypro-10-emulator.exe --gui
 ```
 
-The settings file is `%APPDATA%\Kayproemu\Kaypro 10\settings.json`.
+The settings file is `%APPDATA%\kaypro-10-emulator\Kaypro 10\settings.json`.
 [SDL preference directory on Windows](https://github.com/libsdl-org/SDL/blob/release-3.4.22/src/filesystem/windows/SDL_sysfilesystem.c#L67-L136)
 
 The PowerShell examples below use the same GUI executable. You can also run
-the command-line examples with `.\target\release\kayproemu.exe` if you built
+the command-line examples with `.\target\release\kaypro-10-emulator.exe` if you built
 the default command-line release. [Command-line build instructions](BUILD.md#command-line-release)
 
 ## First launch on Debian or Windows
@@ -67,15 +67,15 @@ Choose **New blank image…** in the **Floppy** or **Winchester** menu, or
 create a file from the command line without loading ROMs.
 
 ```sh
-target/release/kayproemu create-floppy blank.img
-target/release/kayproemu create-hard-disk blank.hd
+target/release/kaypro-10-emulator create-floppy blank.img
+target/release/kaypro-10-emulator create-hard-disk blank.hd
 ```
 
 In PowerShell, run the same commands with the Windows executable.
 
 ```powershell
-.\target\x86_64-pc-windows-msvc\release\kayproemu.exe create-floppy blank.img
-.\target\x86_64-pc-windows-msvc\release\kayproemu.exe create-hard-disk blank.hd
+.\target\x86_64-pc-windows-msvc\release\kaypro-10-emulator.exe create-floppy blank.img
+.\target\x86_64-pc-windows-msvc\release\kaypro-10-emulator.exe create-hard-disk blank.hd
 ```
 
 The commands create raw images at new paths. The 400 KiB floppy is ready
@@ -89,7 +89,7 @@ original 81-180 board. An 8 KiB boot image such as `81-478.u42` selects
 the Universal board. Both use a 4 KiB character ROM.
 
 ```sh
-target/release/kayproemu \
+target/release/kaypro-10-emulator \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31
 ```
@@ -97,7 +97,7 @@ target/release/kayproemu \
 Use this form in PowerShell.
 
 ```powershell
-.\target\x86_64-pc-windows-msvc\release\kayproemu.exe `
+.\target\x86_64-pc-windows-msvc\release\kaypro-10-emulator.exe `
     --boot-rom .\roms\81-302.u42 `
     --character-rom .\roms\81-187.u31
 ```

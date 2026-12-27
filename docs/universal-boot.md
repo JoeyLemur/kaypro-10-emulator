@@ -49,7 +49,7 @@ an empty floppy drive to use the Winchester as A: and B:.
 source_disk=/path/to/kaypro10.hd
 
 kaypro_universal() {
-  target/release/kayproemu \
+  target/release/kaypro-10-emulator \
     --boot-rom roms/81-478.u42 --character-rom roms/81-187.u31 \
     --hard-disk "$source_disk" "$@"
 }

@@ -111,7 +111,7 @@ row reports a rising assertion of the gated NMI input.
 ```sh
 work=$(mktemp -d)
 dd if=/dev/zero of="$work/blank.img" bs=512 count=800
-target/release/kayproemu \
+target/release/kaypro-10-emulator \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31 \
   --floppy "$work/blank.img" --t-states 21832000 > "$work/boot.csv"

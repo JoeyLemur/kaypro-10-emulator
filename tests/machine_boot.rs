@@ -1,7 +1,7 @@
 //! Validate the Kaypro 10 bus with synthetic firmware and the production CPU.
 
-use kayproemu::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
-use kayproemu::rom::{ROM_SIZE, RomImages, UNIVERSAL_ROM_SIZE};
+use kaypro_10_emulator::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
+use kaypro_10_emulator::rom::{ROM_SIZE, RomImages, UNIVERSAL_ROM_SIZE};
 
 #[test]
 fn reset_releases_into_the_mirrored_monitor_aperture() {
@@ -83,7 +83,7 @@ fn universal_monitor_decodes_a12_and_keeps_optional_ports_separate() {
 
 #[test]
 fn expansion_clock_follows_the_board_and_keeps_explicit_overrides() {
-    use kayproemu::serial::SerialPort;
+    use kaypro_10_emulator::serial::SerialPort;
 
     let original = || RomImages::new([0; ROM_SIZE], [0; ROM_SIZE]);
     let universal = || RomImages::universal([0; UNIVERSAL_ROM_SIZE], [0; ROM_SIZE]);
@@ -155,8 +155,8 @@ fn parallel_printer_samples_only_the_falling_strobe_on_both_boards() {
 
 #[test]
 fn replacing_roms_reboots_the_new_board_and_preserves_both_disks() {
-    use kayproemu::floppy::{FloppyDisk, IMAGE_BYTES};
-    use kayproemu::winchester::{IMAGE_BYTES as WINCHESTER_BYTES, WinchesterDisk};
+    use kaypro_10_emulator::floppy::{FloppyDisk, IMAGE_BYTES};
+    use kaypro_10_emulator::winchester::{IMAGE_BYTES as WINCHESTER_BYTES, WinchesterDisk};
 
     let mut monitor = [0; ROM_SIZE];
     monitor[..6].copy_from_slice(&[0x3e, 0x42, 0x32, 0x00, 0x80, 0x76]); // Write RAM, then HALT.
@@ -333,7 +333,7 @@ fn system_port_aliases_bank_the_low_half_and_warm_reset_restores_the_monitor() {
 
 #[test]
 fn floppy_requests_only_vector_a_halted_cpu_and_acknowledge_on_aliased_reads() {
-    use kayproemu::floppy::{FloppyDisk, IMAGE_BYTES};
+    use kaypro_10_emulator::floppy::{FloppyDisk, IMAGE_BYTES};
 
     let program = [
         0x31, 0x00, 0x90, // LD SP,9000h
@@ -416,7 +416,7 @@ fn floppy_requests_only_vector_a_halted_cpu_and_acknowledge_on_aliased_reads() {
 
 #[test]
 fn winchester_ports_follow_the_adapter_decode_and_transfer_a_sector_by_pio() {
-    use kayproemu::winchester::{IMAGE_BYTES, WinchesterDisk};
+    use kaypro_10_emulator::winchester::{IMAGE_BYTES, WinchesterDisk};
 
     let program = [
         0x31, 0x00, 0x90, 0xfb, // LD SP,9000h; EI. The adapter leaves INTRQ disconnected.
@@ -473,7 +473,7 @@ fn winchester_ports_follow_the_adapter_decode_and_transfer_a_sector_by_pio() {
 
 #[test]
 fn keyboard_sio_vectors_through_im2_and_accepts_another_byte_after_reti() {
-    use kayproemu::serial::SerialPort;
+    use kaypro_10_emulator::serial::SerialPort;
 
     let program = [
         0x31, 0x00, 0x90, // LD SP,9000h

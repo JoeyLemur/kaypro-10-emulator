@@ -34,9 +34,9 @@ character cells using the CRTC's display address.
 
 ```sh
 work=$(mktemp -d)
-target/release/kayproemu create-hard-disk "$work/blank.hd"
+target/release/kaypro-10-emulator create-hard-disk "$work/blank.hd"
 
-target/release/kayproemu \
+target/release/kaypro-10-emulator \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31 \
   --floppy disks/k10hload.td0 \
@@ -55,7 +55,7 @@ Use the same shell to launch a run with the saved Winchester and an empty
 floppy drive.
 
 ```sh
-target/release/kayproemu \
+target/release/kaypro-10-emulator \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31 \
   --hard-disk "$work/cpm2h.hd" --t-states 65000000 --screen

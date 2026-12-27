@@ -1,4 +1,4 @@
-# Build Kayproemu
+# Build kaypro-10-emulator
 
 Run these commands from the repository root. Use stable Rust and Cargo.
 Development has been verified with Rust 1.100.1.
@@ -11,8 +11,8 @@ Build the machine library and headless executable.
 cargo build --release --locked
 ```
 
-The executable is `target/release/kayproemu` on macOS and Linux and
-`target/release/kayproemu.exe` on Windows. [Command-line usage](USAGE.md)
+The executable is `target/release/kaypro-10-emulator` on macOS and Linux and
+`target/release/kaypro-10-emulator.exe` on Windows. [Command-line usage](USAGE.md)
 
 ## macOS GUI builds
 
@@ -34,7 +34,7 @@ Build the release executable with the `gui` feature.
 cargo build --release --locked --features gui
 ```
 
-The executable is `target/release/kayproemu`. [Launch the standalone GUI](USAGE.md#run-the-sdl3-frontend-on-macos)
+The executable is `target/release/kaypro-10-emulator`. [Launch the standalone GUI](USAGE.md#run-the-sdl3-frontend-on-macos)
 
 ### macOS app bundle
 
@@ -68,7 +68,7 @@ sudo apt install build-essential pkgconf libsdl3-dev
 cargo build --release --locked --features gui
 ```
 
-The executable is `target/release/kayproemu`.
+The executable is `target/release/kaypro-10-emulator`.
 
 ## Windows x64 GUI build
 
@@ -95,7 +95,7 @@ cargo +stable-x86_64-pc-windows-msvc build --release --locked --features gui `
 Copy-Item (Join-Path $sdlLib 'SDL3.dll') 'target\x86_64-pc-windows-msvc\release\'
 ```
 
-The executable is `target\x86_64-pc-windows-msvc\release\kayproemu.exe`,
+The executable is `target\x86_64-pc-windows-msvc\release\kaypro-10-emulator.exe`,
 with `SDL3.dll` in the same directory.
 
 ## Cross-compile the headless library
@@ -136,7 +136,7 @@ cargo test --locked --features gui -- --include-ignored
 
 The Apple Silicon test run checks opcode fetch and refresh, I/O wait states
 and late read data, maskable and non-maskable interrupt entry, and the
-prefixed flag-latch correction through Kayproemu's CPU pins.
+prefixed flag-latch correction through kaypro-10-emulator's CPU pins.
 
 The upstream 0.9.4 tests passed all 218 default cases and all 67 checkpoints
 in each of ZEXDOC and ZEXALL. [ZEX fixture revision](https://github.com/agn453/ZEXALL/tree/8f71d418bae69a476a5a0e5c6e122c8801b8d9f4)

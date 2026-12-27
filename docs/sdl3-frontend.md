@@ -26,8 +26,12 @@ them and starts automatically on the next launch once both ROMs are available.
 If a saved file has moved, select it again in the window. If the settings
 file is unwritable, the GUI reports the error and uses your selections
 for the current session. On macOS, the file is at
-`~/Library/Application Support/Kayproemu/Kaypro 10/settings.json`.
+`~/Library/Application Support/kaypro-10-emulator/Kaypro 10/settings.json`.
 [Debian settings path](../USAGE.md#run-the-sdl3-frontend-on-debian-linux) · [Windows settings path](../USAGE.md#run-the-sdl3-frontend-on-windows)
+
+After upgrading, the GUI loads settings from the previous directory if the
+new file is absent. The next settings change saves to the new location. Your
+ROM and disk image files stay at their existing paths.
 
 Use `--boot-rom FILE`, `--character-rom FILE`, and `--hard-disk FILE` with
 `--gui` to override saved paths for one launch. Floppy mounts last for the

@@ -147,7 +147,7 @@ with open(sys.argv[1], "wb") as image:
     image.truncate(10_653_696)
     image.write(sector)
 PY
-target/release/kayproemu \
+target/release/kaypro-10-emulator \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31 \
   --hard-disk "$disk" --keyboard-byte 41 --t-states 23200000 > "$work/boot.csv"

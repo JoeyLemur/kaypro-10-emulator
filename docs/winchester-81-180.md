@@ -127,7 +127,7 @@ with later device implementations.
 ```sh
 scratch=$(mktemp -d)
 dd if=/dev/zero of="$scratch/blank.hd" bs=512 count=20808
-target/release/kayproemu \
+target/release/kaypro-10-emulator \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31 \
   --hard-disk "$scratch/blank.hd" --t-states 23115000 > "$scratch/boot.csv"

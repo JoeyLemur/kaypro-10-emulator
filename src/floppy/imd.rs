@@ -12,7 +12,7 @@ pub(super) fn write(
     tracks: &BTreeMap<(u8, u8), Track>,
 ) -> io::Result<()> {
     // Use a fixed timestamp so repeated saves of the same media match.
-    output.write_all(b"IMD 1.18: 01/01/1970 00:00:00\r\nKayproemu export\r\n\x1a")?;
+    output.write_all(b"IMD 1.18: 01/01/1970 00:00:00\r\nkaypro-10-emulator export\r\n\x1a")?;
     for (&(cylinder, head), track) in tracks {
         let sectors = track.sectors();
         let count = u8::try_from(sectors.len()).expect("image track count fits in a byte");

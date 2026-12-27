@@ -10,18 +10,18 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use kayproemu::floppy::FloppyDisk;
-use kayproemu::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
-use kayproemu::rom::RomImages;
-use kayproemu::serial::SerialPort;
-use kayproemu::video::Video;
-use kayproemu::winchester::WinchesterDisk;
+use kaypro_10_emulator::floppy::FloppyDisk;
+use kaypro_10_emulator::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
+use kaypro_10_emulator::rom::RomImages;
+use kaypro_10_emulator::serial::SerialPort;
+use kaypro_10_emulator::video::Video;
+use kaypro_10_emulator::winchester::WinchesterDisk;
 
 use image_files::{BlankImage, export_winchester};
 
-const USAGE: &str = "Usage: kayproemu [--boot-rom FILE] [--character-rom FILE] [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--expansion-clock HZ] [--t-states COUNT] [--screen | --gui]
-       kayproemu create-floppy NEWFILE
-       kayproemu create-hard-disk NEWFILE
+const USAGE: &str = "Usage: kaypro-10-emulator [--boot-rom FILE] [--character-rom FILE] [--floppy FILE] [--floppy-at COUNT] [--hard-disk FILE] [--save-hard-disk NEWFILE] [--keyboard-at COUNT] [--keyboard-byte HEX] [--expansion-clock HZ] [--t-states COUNT] [--screen | --gui]
+       kaypro-10-emulator create-floppy NEWFILE
+       kaypro-10-emulator create-hard-disk NEWFILE
 Create commands write blank raw images without loading ROMs.\n\
 Run a headless boot. --t-states defaults to 2500000.\n\
 Use --gui for the SDL3 window and media pickers. GUI ROM and Winchester selections are remembered. Build with Cargo's gui feature. Headless runs require both ROM paths.\n\
@@ -732,18 +732,20 @@ fn inside_app_bundle(executable: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kayproemu::floppy::IMAGE_BYTES;
-    use kayproemu::rom::ROM_SIZE;
+    use kaypro_10_emulator::floppy::IMAGE_BYTES;
+    use kaypro_10_emulator::rom::ROM_SIZE;
 
     #[cfg(all(feature = "gui", target_os = "macos"))]
     #[test]
     fn only_an_executable_inside_an_app_bundle_defaults_to_the_gui() {
         assert!(inside_app_bundle(Path::new(
-            "/Applications/Kaypro 10.app/Contents/MacOS/kayproemu"
+            "/Applications/Kaypro 10.app/Contents/MacOS/kaypro-10-emulator"
         )));
-        assert!(!inside_app_bundle(Path::new("target/release/kayproemu")));
         assert!(!inside_app_bundle(Path::new(
-            "/tmp/Kaypro 10/Contents/MacOS/kayproemu"
+            "target/release/kaypro-10-emulator"
+        )));
+        assert!(!inside_app_bundle(Path::new(
+            "/tmp/Kaypro 10/Contents/MacOS/kaypro-10-emulator"
         )));
     }
 
@@ -791,7 +793,7 @@ mod tests {
 
     #[test]
     fn launch_can_supply_or_disconnect_the_expansion_clock() {
-        use kayproemu::rom::UNIVERSAL_ROM_SIZE;
+        use kaypro_10_emulator::rom::UNIVERSAL_ROM_SIZE;
 
         for (option, roms, expected) in [
             (
@@ -849,7 +851,8 @@ mod tests {
         assert!(!output.exists());
 
         let disk =
-            WinchesterDisk::from_bytes(vec![0x4d; kayproemu::winchester::IMAGE_BYTES]).unwrap();
+            WinchesterDisk::from_bytes(vec![0x4d; kaypro_10_emulator::winchester::IMAGE_BYTES])
+                .unwrap();
         export_winchester(&output, Some(&disk)).unwrap();
         let original = std::fs::read(&output).unwrap();
         assert_eq!(original, disk.as_bytes());

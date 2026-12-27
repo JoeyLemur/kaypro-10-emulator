@@ -1,6 +1,6 @@
 //! Exercises the public CPU pins with a synthetic memory and I/O bus.
 
-use kayproemu::cpu::{CpuInputs, CpuOutputs, Z80a};
+use kaypro_10_emulator::cpu::{CpuInputs, CpuOutputs, Z80a};
 
 /// Supplies memory reads and records writes at the end of each strobe.
 struct TestBus {
