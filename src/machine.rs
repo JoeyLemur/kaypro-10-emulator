@@ -1,5 +1,7 @@
 //! CPU bus and devices of the original and Universal Kaypro 10 boards.
 
+use std::collections::VecDeque;
+
 use crate::cpu::{CpuInputs, CpuOutputs, Z80a};
 use crate::floppy::{FloppyDisk, Wd1793};
 use crate::rom::{MonitorRom, ROM_SIZE, RomImages};
@@ -11,6 +13,7 @@ const RAM_SIZE: usize = 65_536;
 const HIGH_RAM_START: u16 = 0x8000;
 const BANK_BIT: u8 = 0x80;
 const WINCHESTER_RESET_BIT: u8 = 0x02;
+const PRINTER_STROBE_BIT: u8 = 0x08;
 const PRINTER_STATUS_BIT: u8 = 0x40;
 const OPEN_BUS: u8 = 0xff;
 const RESET_EDGES: u8 = 6; // The Z80 requires at least three full clocks.
@@ -78,6 +81,8 @@ pub enum BusDevice {
     Serial,
     /// The U16 baud-rate generator's write-only latches.
     SerialBaud,
+    /// The parallel printer's write-only data latch.
+    ParallelPrinter,
     /// A port without a device model. Reads return `0xff`.
     UnmodeledIo,
 }
@@ -105,7 +110,7 @@ struct VideoCycle {
     read_data: u8,
 }
 
-/// A Kaypro 10 with memory, video, serial I/O, and disk controllers.
+/// A Kaypro 10 with memory, video, printer and serial I/O, and disk controllers.
 pub struct Kaypro10 {
     cpu: Z80a,
     monitor_rom: MonitorRom,
@@ -114,6 +119,9 @@ pub struct Kaypro10 {
     floppy: Wd1793,
     winchester: Wd1002,
     serial: SerialPorts,
+    printer_data: Option<u8>,
+    printer_output: VecDeque<u8>,
+    printer_status: u8,
     peripheral_read_data: u8,
     interrupt_vector: u8,
     reti_prefix: bool,
@@ -135,6 +143,9 @@ impl Kaypro10 {
             floppy: Wd1793::new(),
             winchester: Wd1002::new(),
             serial: SerialPorts::new(),
+            printer_data: None,
+            printer_output: VecDeque::new(),
+            printer_status: PRINTER_STATUS_BIT,
             peripheral_read_data: OPEN_BUS,
             interrupt_vector: OPEN_BUS,
             reti_prefix: false,
@@ -271,6 +282,16 @@ impl Kaypro10 {
         &mut self.serial
     }
 
+    /// Drive the parallel connector's active-high BUSY input.
+    pub fn set_parallel_printer_ready(&mut self, ready: bool) {
+        self.printer_status = if ready { 0 } else { PRINTER_STATUS_BIT };
+    }
+
+    /// Take all bytes strobed to the parallel printer since the last drain.
+    pub fn drain_parallel_output(&mut self) -> impl Iterator<Item = u8> + '_ {
+        self.printer_output.drain(..)
+    }
+
     /// Return the asserted state of the Z80's active-low floppy NMI input.
     #[must_use]
     pub fn floppy_nmi_asserted(&self) -> bool {
@@ -310,8 +331,10 @@ impl Kaypro10 {
             }
             Some(BusOperation::IoRead) => {
                 match self.io_device(BusOperation::IoRead, before.address) {
-                    // The system input buffer substitutes the printer status for bit 6.
-                    BusDevice::SystemPort => self.system_latch | PRINTER_STATUS_BIT,
+                    // The printer connector supplies bit 6 instead of the system latch.
+                    BusDevice::SystemPort => {
+                        (self.system_latch & !PRINTER_STATUS_BIT) | self.printer_status
+                    }
                     BusDevice::Floppy | BusDevice::Winchester | BusDevice::Serial => {
                         self.peripheral_read_data
                     }
@@ -354,6 +377,8 @@ impl Kaypro10 {
             self.serial.write(before.address, before.data);
         } else if operation == BusOperation::IoWrite && device == BusDevice::SerialBaud {
             self.serial.write_baud(before.address, before.data);
+        } else if operation == BusOperation::IoWrite && device == BusDevice::ParallelPrinter {
+            self.printer_data = Some(before.data);
         } else if operation == BusOperation::OpcodeFetch {
             // The SIOs see RETI as two consecutive M1 opcode reads.
             if self.reti_prefix && read_data == 0x4d {
@@ -384,6 +409,13 @@ impl Kaypro10 {
                 read_data: OPEN_BUS,
             });
         } else if operation == BusOperation::IoWrite && device == BusDevice::SystemPort {
+            // The printer samples its latched byte on the falling edge of /PSTROB.
+            if self.system_latch & PRINTER_STROBE_BIT != 0
+                && pins.data & PRINTER_STROBE_BIT == 0
+                && let Some(byte) = self.printer_data
+            {
+                self.printer_output.push_back(byte);
+            }
             self.system_latch = pins.data;
             self.floppy.set_latch(pins.data);
             // The adapter inverts system-latch D1 to the WD1002-HDO's active-low reset.
@@ -446,6 +478,7 @@ impl Kaypro10 {
             0x0010 => BusDevice::Floppy,
             0x0004 | 0x000c => BusDevice::Serial,
             0x0000 | 0x0008 if operation == BusOperation::IoWrite => BusDevice::SerialBaud,
+            0x0018 if operation == BusOperation::IoWrite => BusDevice::ParallelPrinter,
             0x001c if address & 2 != 0 => BusDevice::VideoRam,
             0x001c => BusDevice::Crtc,
             _ => BusDevice::UnmodeledIo,

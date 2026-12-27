@@ -88,6 +88,28 @@ Winchester export on quit. If the export fails, the window stays open and you
 can save to a different path through the GUI. The command-line export leaves
 the remembered image path as selected in the window.
 
+## Capture the parallel printer
+
+Click **Capture Parallel** and choose **New File**, **Append**, or
+**Overwrite**. **Append** adds bytes to an existing file. **Overwrite** asks
+for confirmation before replacing the selected file's contents. While
+capture is active, its filename appears in the status bar. **Stop Capture**
+closes the file, as does a normal quit. Capture remains active across an
+emulator reset. The printer stays ready while capture is off and the GUI
+discards bytes sent during that time.
+
+The file contains the guest's raw printer bytes, including line endings and
+printer control codes. In CP/M, route list output to the parallel printer
+with `STAT LST:=LPT:`. To print an existing text file, use a command such as
+`PIP LST:=A:REPORT.TXT`. [Parallel printer signals](board-81-180.md#parallel-printer)
+
+On macOS, CP/M 2.2H and 2.2u1 produced the expected raw bytes. A test print
+sent after **Stop Capture** left the file intact. **Append** retained the
+original bytes and added the next print once. Canceling **Overwrite**
+preserved the file, and confirming it replaced the previous print jobs.
+These tests used automated dialog responses. Separate smoke tests opened
+the native new-file and existing-file pickers.
+
 ## Boot either monitor
 
 Choose the matching Winchester image and copy it to a scratch path.

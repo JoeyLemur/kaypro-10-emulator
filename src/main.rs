@@ -612,11 +612,12 @@ fn write_transfer(
         BusDevice::Serial if transfer.address & 8 == 0 => "sio1",
         BusDevice::Serial => "sio2",
         BusDevice::SerialBaud => "serial-baud",
+        BusDevice::ParallelPrinter => "parallel-printer",
         BusDevice::UnmodeledIo => "unmodeled-io",
     };
     let floppy_data = transfer.device == BusDevice::Floppy && transfer.address & 3 == 3;
     let serial_data = transfer.device == BusDevice::Serial && transfer.address & 2 == 0;
-    let address = if floppy_data || serial_data {
+    let address = if floppy_data || serial_data || transfer.device == BusDevice::ParallelPrinter {
         // OUT (n),A also places the payload on the upper address lines.
         transfer.address & 0xff
     } else {

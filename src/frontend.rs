@@ -1,5 +1,6 @@
 //! SDL3 presentation and host input for the emulated Kaypro.
 
+mod capture;
 mod controls;
 mod preferences;
 
@@ -121,7 +122,8 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         if quit_approved {
             let exported = auto_export
                 .take()
-                .map_or(Ok(()), |path| session.export_winchester(path));
+                .map_or(Ok(()), |path| session.export_winchester(path))
+                .and_then(|()| session.stop_capture());
             match exported {
                 Ok(()) => break 'frames,
                 Err(error) => controls::report_error(canvas.window(), error),
@@ -137,8 +139,8 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
             + remainder;
         last_frame = now;
         remainder = nanoseconds % EDGE_NS;
-        if !skip_clock {
-            session.advance(nanoseconds / EDGE_NS);
+        if !skip_clock && let Err(error) = session.advance(nanoseconds / EDGE_NS) {
+            controls::report_error(canvas.window(), error);
         }
 
         draw(&mut canvas, &creator, &mut texture, &session, hover)?;
@@ -329,6 +331,7 @@ fn draw<'a>(
             edge,
         ),
     )?;
+    controls::draw_capture_status(canvas, session, dpi, width, top + 14.0)?;
     if !canvas.present() {
         return Err(sdl_error(sdl3::get_error()));
     }

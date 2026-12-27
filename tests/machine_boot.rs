@@ -82,6 +82,48 @@ fn universal_monitor_decodes_a12_and_keeps_optional_ports_separate() {
 }
 
 #[test]
+fn parallel_printer_samples_only_the_falling_strobe_on_both_boards() {
+    let program = [
+        0x3e, 0x87, 0xd3, 0x14, // Strobe with no data latch value yet.
+        0x3e, 0xe5, 0xd3, 0x18, // Load the latch with the strobe low.
+        0x3e, 0x8f, 0xd3, 0x14, // Release the strobe.
+        0xaf, 0xd3, 0x59, // Replace the data through a common mirror.
+        0x3e, 0x87, 0xd3, 0x56, // Strobe NUL through a system-port mirror.
+        0x3e, 0x1b, 0xd3, 0x1a, // Change the data while the strobe is low.
+        0x3e, 0x87, 0xd3, 0x14, // Writing low again delivers no byte.
+        0x3e, 0x8f, 0xd3, 0x15, 0x3e, 0x87, 0xd3, 0x14, // Strobe ESC.
+        0x3e, 0x0c, 0xd3, 0x3b, // A5 selects a data mirror on the original board only.
+        0x3e, 0x8f, 0xd3, 0x14, 0x3e, 0x87, 0xd3, 0x14, // Strobe the current byte.
+        0x3e, 0xc7, 0xd3, 0x14, // Latch D6 high to check that input D6 comes from BUSY.
+        0xdb, 0x14, 0x32, 0x00, 0x80, // Save the printer-ready status.
+        0xdb, 0x18, 0x32, 0x01, 0x80, // The data latch is write-only.
+        0x76,
+    ];
+    let mut original = [0; ROM_SIZE];
+    let mut universal = [0; UNIVERSAL_ROM_SIZE];
+    original[..program.len()].copy_from_slice(&program);
+    universal[..program.len()].copy_from_slice(&program);
+    for (roms, final_byte) in [
+        (RomImages::new(original, [0; ROM_SIZE]), 0x0c),
+        (RomImages::universal(universal, [0; ROM_SIZE]), 0x1b),
+    ] {
+        let mut machine = Kaypro10::new(roms);
+        machine.set_parallel_printer_ready(true);
+        for _ in 0..700 {
+            machine.tick();
+        }
+        assert_eq!(machine.read_memory(0x8000), 0x87);
+        assert_eq!(machine.read_memory(0x8001), 0xff);
+        assert_eq!(
+            machine.drain_parallel_output().collect::<Vec<_>>(),
+            [0, 0x1b, final_byte]
+        );
+        machine.reset();
+        assert_eq!(machine.drain_parallel_output().next(), None);
+    }
+}
+
+#[test]
 fn replacing_roms_reboots_the_new_board_and_preserves_both_disks() {
     use kayproemu::floppy::{FloppyDisk, IMAGE_BYTES};
     use kayproemu::winchester::{IMAGE_BYTES as WINCHESTER_BYTES, WinchesterDisk};

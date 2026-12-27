@@ -20,7 +20,12 @@ use kayproemu::machine::Kaypro10;
 use kayproemu::rom::{MonitorRom, ROM_SIZE, RomImages, load_character_rom};
 use kayproemu::winchester::WinchesterDisk;
 
-use super::{DiskActivity, preferences::Preferences, sdl_error};
+use super::{
+    DiskActivity,
+    capture::{CaptureMode, ParallelCapture},
+    preferences::Preferences,
+    sdl_error,
+};
 use crate::image_files::{BlankImage, write_new_image};
 use crate::{BootInput, Options};
 
@@ -34,6 +39,7 @@ pub(super) struct Session<'a> {
     pub(super) machine: Option<Kaypro10>,
     pub(super) activity: DiskActivity,
     input: BootInput<'a>,
+    capture: Option<ParallelCapture>,
     preferences: Preferences,
     pending_disk: Option<WinchesterDisk>,
     winchester_path: Option<PathBuf>,
@@ -74,6 +80,7 @@ impl<'a> Session<'a> {
             machine: None,
             activity: DiskActivity::default(),
             input: options.boot_input()?,
+            capture: None,
             preferences,
             pending_disk,
             winchester_path,
@@ -86,15 +93,29 @@ impl<'a> Session<'a> {
         Ok(session)
     }
 
-    /// Advance the board and update the data-port activity lights.
-    pub(super) fn advance(&mut self, edges: u128) {
+    /// Advance the board, update activity lights and deliver printer output.
+    pub(super) fn advance(&mut self, edges: u128) -> io::Result<()> {
         if let Some(machine) = &mut self.machine {
             for _ in 0..edges {
                 if let Some(transfer) = self.input.tick(machine) {
                     self.activity.observe(transfer);
                 }
             }
+            // Drain even when capture is off so the next capture starts fresh.
+            let bytes = machine.drain_parallel_output();
+            if let Some(capture) = &mut self.capture
+                && let Err(error) = capture.record(bytes)
+            {
+                self.capture = None;
+                return Err(error);
+            }
         }
+        Ok(())
+    }
+
+    /// Close the active capture file, if any.
+    pub(super) fn stop_capture(&mut self) -> io::Result<()> {
+        self.capture.take().map_or(Ok(()), ParallelCapture::finish)
     }
 
     /// Export the mounted Winchester, or the selected image before the first boot.
@@ -151,10 +172,10 @@ impl<'a> Session<'a> {
             }
             Some(machine) => machine.reset(),
             slot @ None => {
-                *slot = Some(Kaypro10::new(RomImages::from_parts(
-                    monitor.clone(),
-                    *character,
-                )));
+                let mut machine = Kaypro10::new(RomImages::from_parts(monitor.clone(), *character));
+                // The virtual printer stays ready whether output is captured or dropped.
+                machine.set_parallel_printer_ready(true);
+                *slot = Some(machine);
             }
         }
         if let Some(disk) = self.pending_disk.take() {
@@ -296,6 +317,7 @@ enum FileChoice {
     Winchester {
         create: bool,
     },
+    Capture(CaptureMode),
     SaveWinchester {
         quit: bool,
     },
@@ -352,6 +374,7 @@ impl Picker {
         let save_name = match &choice {
             FileChoice::Floppy { create: true } => Some("blank-floppy.img"),
             FileChoice::Winchester { create: true } => Some("blank-winchester.hd"),
+            FileChoice::Capture(CaptureMode::New) => Some("parallel.prn"),
             FileChoice::SaveWinchester { .. } => Some("kaypro-copy.hd"),
             FileChoice::SaveFloppy { default_name, .. } => Some(*default_name),
             _ => None,
@@ -430,6 +453,14 @@ impl Picker {
                     BlankImage::Winchester.create(&path)?;
                 }
                 session.select_winchester(path)?;
+            }
+            FileChoice::Capture(mode) => {
+                let path = std::path::absolute(path)?;
+                if !matches!(mode, CaptureMode::Overwrite)
+                    || confirm_capture_overwrite(window, &path)?
+                {
+                    session.capture = Some(ParallelCapture::open(path, mode)?);
+                }
             }
             FileChoice::SaveWinchester { quit } => {
                 session.save_winchester_as(path)?;
@@ -565,6 +596,54 @@ fn prompt(
     })
 }
 
+/// Choose a file operation before opening the native path picker.
+fn capture_picker(window: &Window) -> io::Result<Option<Picker>> {
+    const NEW: ButtonData<'static> = ButtonData {
+        flags: MessageBoxButtonFlag::NOTHING,
+        button_id: 1,
+        text: "New File",
+    };
+    const APPEND: ButtonData<'static> = ButtonData {
+        button_id: 2,
+        text: "Append",
+        ..NEW
+    };
+    const OVERWRITE: ButtonData<'static> = ButtonData {
+        button_id: 3,
+        text: "Overwrite",
+        ..NEW
+    };
+    let mode = match prompt(
+        window,
+        "Parallel capture",
+        "Choose how to open the capture file.",
+        &[CANCEL, NEW, APPEND, OVERWRITE],
+    )? {
+        Some(id) if id == NEW.button_id => CaptureMode::New,
+        Some(id) if id == APPEND.button_id => CaptureMode::Append,
+        Some(id) if id == OVERWRITE.button_id => CaptureMode::Overwrite,
+        _ => return Ok(None),
+    };
+    Picker::open(window, FileChoice::Capture(mode)).map(Some)
+}
+
+/// Confirm truncating the selected file independently of the native picker.
+fn confirm_capture_overwrite(window: &Window, path: &Path) -> io::Result<bool> {
+    const OVERWRITE: ButtonData<'static> = ButtonData {
+        text: "Overwrite",
+        ..DISCARD_AND_QUIT
+    };
+    Ok(prompt(
+        window,
+        "Overwrite capture file?",
+        &format!(
+            "Starting this capture will replace the contents of {}.",
+            path.display()
+        ),
+        &[CANCEL, OVERWRITE],
+    )? == Some(OVERWRITE.button_id))
+}
+
 pub(super) enum QuitAction {
     Stay,
     Save(Picker),
@@ -627,11 +706,12 @@ pub(super) enum Action {
     Winchester,
     SaveWinchester,
     NewWinchester,
+    CaptureParallel,
     Reset,
 }
 
 impl Action {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Monitor,
         Self::Character,
         Self::MountFloppy,
@@ -640,6 +720,7 @@ impl Action {
         Self::Winchester,
         Self::SaveWinchester,
         Self::Reset,
+        Self::CaptureParallel,
         Self::NewFloppy,
         Self::NewWinchester,
     ];
@@ -655,6 +736,7 @@ impl Action {
             Self::Winchester => (646.0, 12.0, 132.0),
             Self::SaveWinchester => (786.0, 12.0, 96.0),
             Self::NewWinchester => (646.0, 50.0, 132.0),
+            Self::CaptureParallel => (18.0, 50.0, 224.0),
             Self::Reset => (width - 98.0, 12.0, 80.0),
         };
         FRect::new(x, y, w, 30.0)
@@ -709,6 +791,10 @@ impl Action {
             Self::NewWinchester => {
                 Picker::open(window, FileChoice::Winchester { create: true }).map(Some)
             }
+            Self::CaptureParallel if session.capture.is_some() => {
+                session.stop_capture().map(|()| None)
+            }
+            Self::CaptureParallel => capture_picker(window),
             Self::Reset => can_reset(session, window).map(|confirmed| {
                 if confirmed {
                     session.reset();
@@ -787,6 +873,10 @@ pub(super) fn draw_toolbar(
             Action::Winchester => ("Winchester", Color::RGB(51, 60, 56)),
             Action::SaveWinchester => ("Save HD", Color::RGB(51, 60, 56)),
             Action::NewWinchester => ("New HD", Color::RGB(51, 60, 56)),
+            Action::CaptureParallel if session.capture.is_some() => {
+                ("Stop Capture", Color::RGB(102, 67, 43))
+            }
+            Action::CaptureParallel => ("Capture Parallel", Color::RGB(51, 60, 56)),
             Action::Reset if session.machine.is_some() => ("Reset", Color::RGB(42, 83, 55)),
             Action::Reset => ("Start", Color::RGB(42, 83, 55)),
         };
@@ -860,6 +950,23 @@ pub(super) fn draw_toolbar(
     };
     if !note.is_empty() {
         text(canvas, dpi, 18.0, 110.0, Color::RGB(250, 183, 109), note)?;
+    }
+    Ok(())
+}
+
+/// Show the destination beside the drive activity indicators during capture.
+pub(super) fn draw_capture_status(
+    canvas: &mut Canvas<Window>,
+    session: &Session<'_>,
+    dpi: f32,
+    width: f32,
+    y: f32,
+) -> io::Result<()> {
+    if let Some(capture) = &session.capture {
+        let x = 442.0;
+        let capacity = ((width - x - 18.0) / TEXT_CELL) as usize;
+        let label = file_label("CAPTURING", Some(capture.path()), capacity);
+        text(canvas, dpi, x, y, Color::RGB(250, 183, 109), &label)?;
     }
     Ok(())
 }
