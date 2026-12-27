@@ -22,16 +22,24 @@ Replace `bbs.example:2323` with the BBS host and port. The default port is
 passes data bytes directly. **Telnet** handles binary, echo, and suppress
 go-ahead negotiation, along with Telnet command and newline framing.
 In NVT mode, outbound CRLF stays together and a bare CR is sent as CR NUL
-after a short wait based on the programmed serial rate.
+after a short wait based on the programmed serial rate and emulated clock.
 [Telnet protocol](https://datatracker.ietf.org/doc/html/rfc854) · [Binary transmission](https://www.rfc-editor.org/info/rfc856/)
 
 To return to command mode, pause sending for one second, type `+++` without
-Return, and wait one more second for `OK`. Use `ATO` to resume the session
-or `ATH` to hang up. The toolbar changes from **Modem Online** to
-**Modem Command** while the TCP call stays open. A failed dial or remote
-disconnect reports `NO CARRIER`. Input other than line feed cancels a dial
-that is still pending.
+Return, and wait one more second for `OK`. The modem measures silence
+between emulated serial frames, so a host stall or time spent in a file
+picker does not complete the guard interval. Use `ATO` to resume the
+session or `ATH` to hang up. The toolbar changes from **Modem Online** to
+**Modem Command** while the TCP call stays open.
 [Hayes command mode and guard time](https://www.bitsavers.org/pdf/hayes/Hayes_44-012_Technical_Reference_For_Hayes_Modem_Users_1993.pdf#page=64)
+
+The modem consumes a prompt LF after the dial command's CR across TCP
+connection completion. Input other than line feed cancels a dial that is
+still pending. A failed dial or a socket error reports `NO CARRIER`.
+If the peer shuts down its sending side, the modem keeps carrier and
+continues to deliver guest output. A clean peer close can therefore appear
+online until a socket error or an explicit hang-up.
+[TCP half-closed connections](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.6.1)
 
 | Commands | Effect |
 | --- | --- |
@@ -55,3 +63,15 @@ entered command mode with `+++`, resumed with `ATO`, and closed with `ATH`.
 The Telnet server verified the option replies and both servers observed
 TCP EOF after hang-up. The GUI tests used automated mode selection and
 confirmed the saved mode in the emulator's settings.
+
+In a later native macOS check with the same ROMs and protocols, the
+loopback server acknowledged the first message and shut down its sending
+side. CP/M entered command mode, resumed with `ATO`, sent a second
+message successfully, and then closed the connection with `ATH`.
+
+The modem regression tests bind ephemeral ports on IPv4 loopback. Run them
+explicitly where the test process can open loopback sockets.
+
+```sh
+cargo test --locked --features gui --bin kayproemu frontend::modem::tests:: -- --ignored
+```

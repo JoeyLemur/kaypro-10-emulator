@@ -151,7 +151,8 @@ impl<'a> Session<'a> {
                 &mut self.captures[PrinterPort::Serial as usize],
                 std::iter::from_fn(|| machine.serial_mut().take_transmitted(SerialPort::Printer)),
             );
-            self.modem.pump(machine.serial_mut(), Instant::now());
+            let edge = machine.elapsed_edges();
+            self.modem.pump(machine.serial_mut(), edge, Instant::now());
             return parallel.and(serial);
         }
         Ok(())

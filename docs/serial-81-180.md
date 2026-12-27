@@ -61,8 +61,10 @@ Frontend code can queue input with
 completed output with `take_transmitted`. The GUI asserts CTS on the Serial
 Printer channel and drains its completed transmit frames to the capture file
 when capture is active. The GUI can attach a TCP modem endpoint to the
-Serial Data/Modem channel. Incoming TCP bytes still pass through the SIO's
-guest-programmed serial timing.
+Serial Data/Modem channel. The modem uses `take_transmitted_frame` and
+`transmit_start_edge` to measure wire silence using emulated frame
+boundaries. Incoming TCP bytes still pass through the SIO's guest-programmed
+serial timing.
 [Printer capture controls](sdl3-frontend.md#capture-printer-output) · [TCP modem](virtual-modem.md)
 
 The CLI accepts repeatable

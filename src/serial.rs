@@ -41,6 +41,17 @@ impl SerialPort {
     }
 }
 
+/// A completed transmitted character and its absolute emulated edge times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransmittedFrame {
+    /// Transmitted data byte.
+    pub byte: u8,
+    /// Edge at which the transmitter started the frame.
+    pub start_edge: u64,
+    /// Edge at which the transmitter completed the frame.
+    pub end_edge: u64,
+}
+
 /// A pending daisy-chain source, including the receive condition for RR2.
 #[derive(Clone, Copy)]
 struct Request {
@@ -140,7 +151,17 @@ impl SerialPorts {
 
     /// Take the next byte that has completed transmission on this port.
     pub fn take_transmitted(&mut self, port: SerialPort) -> Option<u8> {
+        self.take_transmitted_frame(port).map(|frame| frame.byte)
+    }
+
+    /// Take the next completed frame and its absolute emulated edge times.
+    pub fn take_transmitted_frame(&mut self, port: SerialPort) -> Option<TransmittedFrame> {
         self.channels[port.index()].take_output()
+    }
+
+    /// Return the start edge of the frame currently in the transmit shift register.
+    pub fn transmit_start_edge(&self, port: SerialPort) -> Option<u64> {
+        self.channels[port.index()].transmit_start_edge()
     }
 
     /// Drive connector CTS and DCD inputs. The keyboard pins are hard-wired,

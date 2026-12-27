@@ -9,7 +9,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kayproemu::serial::{SerialPort, SerialPorts};
+use kayproemu::cpu::CPU_EDGES_PER_SECOND;
+use kayproemu::serial::{SerialPort, SerialPorts, TransmittedFrame};
 use serde::{Deserialize, Serialize};
 
 use telnet::Telnet;
@@ -97,6 +98,7 @@ pub(super) struct VirtualModem {
     link: Link,
     line: Vec<u8>,
     line_overflow: bool,
+    dial_lf_until: Option<u64>,
     replies: VecDeque<u8>,
     dtr: bool,
     pins: (bool, bool),
@@ -111,6 +113,7 @@ impl VirtualModem {
             link: Link::Idle,
             line: Vec::new(),
             line_overflow: false,
+            dial_lf_until: None,
             replies: VecDeque::new(),
             dtr: false,
             pins: (false, false),
@@ -163,12 +166,13 @@ impl VirtualModem {
     pub(super) fn hang_up(&mut self) {
         if self.has_call() {
             self.link = Link::Idle;
+            self.dial_lf_until = None;
             self.result(ResultCode::NoCarrier);
         }
     }
 
     /// Exchange only the modem connector's bytes and signals at a frame boundary.
-    pub(super) fn pump(&mut self, serial: &mut SerialPorts, now: Instant) {
+    pub(super) fn pump(&mut self, serial: &mut SerialPorts, edge: u64, now: Instant) {
         if self.mode.is_off() {
             self.set_pins(serial, false, false);
             return;
@@ -182,21 +186,18 @@ impl VirtualModem {
         }
         self.dtr = dtr;
 
-        self.poll_link(now);
         while self.can_send()
-            && let Some(byte) = serial.take_transmitted(PORT)
+            && let Some(frame) = serial.take_transmitted_frame(PORT)
         {
-            self.send(byte, now);
+            self.send(frame, now);
         }
-        // Completed TX frames may already be queued after a delayed host pump.
-        // Consume them before deciding that a held CR was a bare CR. Under
-        // backpressure, defer the decision until the remaining TX can drain.
-        if self.can_send()
-            && let Link::Connected(call) = &mut self.link
-            && let Some(telnet) = &mut call.telnet
-        {
-            telnet.flush_due(now, telnet::cr_wait(self.baud), &mut call.outgoing);
+        // Resolve idle timers after draining completed TX. A frame still
+        // shifting ends the wire silence at its start, before it can be read.
+        if self.can_send() {
+            let idle_through = serial.transmit_start_edge(PORT).unwrap_or(edge);
+            self.finish_transmit(edge, idle_through, now);
         }
+        self.poll_socket();
         let carrier = self.profile.always_carrier || matches!(self.link, Link::Connected(_));
         self.set_pins(serial, self.can_send(), carrier);
         for _ in serial.pending_receive(PORT)..SERIAL_WINDOW {
@@ -225,51 +226,76 @@ impl VirtualModem {
         })
     }
 
-    fn poll_link(&mut self, now: Instant) {
-        match &mut self.link {
-            Link::Idle => {}
-            Link::Dialing { deadline, .. } if now >= *deadline => self.hang_up(),
-            Link::Dialing { result, .. } => match result.try_recv() {
+    /// Apply dial results on the host clock and serial idle deadlines on the guest clock.
+    fn finish_transmit(&mut self, edge: u64, idle_through: u64, now: Instant) {
+        if let Link::Dialing { result, deadline } = &self.link {
+            if now >= *deadline {
+                self.hang_up();
+                return;
+            }
+            match result.try_recv() {
                 Ok(Ok(stream)) => {
-                    self.link = Link::Connected(Box::new(Call::new(stream, self.mode, now)));
+                    self.link = Link::Connected(Box::new(Call::new(stream, self.mode, edge)));
                     self.result(ResultCode::Connect);
                 }
                 Ok(Err(_)) | Err(TryRecvError::Disconnected) => self.hang_up(),
                 Err(TryRecvError::Empty) => {}
-            },
-            Link::Connected(call) => {
-                let escaped = call.check_escape(now, &self.profile);
-                if !call.poll_socket().unwrap_or(false) {
-                    if call.online {
-                        self.replies.append(&mut call.incoming);
-                    }
-                    self.hang_up();
-                } else if escaped {
-                    self.result(ResultCode::Ok);
-                }
+            }
+            return;
+        }
+        if let Link::Connected(call) = &mut self.link {
+            let escaped = call.online && call.check_escape(idle_through, &self.profile);
+            if let Some(telnet) = &mut call.telnet {
+                telnet.flush_due(idle_through, telnet::cr_wait(self.baud), &mut call.outgoing);
+            }
+            if escaped {
+                self.result(ResultCode::Ok);
             }
         }
     }
 
-    fn send(&mut self, byte: u8, now: Instant) {
-        match &mut self.link {
-            Link::Connected(call) if call.online => {
-                call.send(byte, now, &self.profile);
-                if call.check_escape(now, &self.profile) {
-                    self.result(ResultCode::Ok);
-                }
+    fn poll_socket(&mut self) {
+        if let Link::Connected(call) = &mut self.link
+            && call.poll_socket().is_err()
+        {
+            if call.online {
+                self.replies.append(&mut call.incoming);
             }
+            self.hang_up();
+        }
+    }
+
+    fn send(&mut self, frame: TransmittedFrame, now: Instant) {
+        if self
+            .dial_lf_until
+            .take()
+            .is_some_and(|until| frame.byte == b'\n' && frame.end_edge <= until)
+        {
+            return;
+        }
+        if let Link::Connected(call) = &mut self.link
+            && call.online
+        {
+            // A frame arriving before the post-guard expires cancels the
+            // sequence, even if the host consumes it long after that deadline.
+            if !call.check_escape(frame.start_edge, &self.profile) {
+                call.send(frame, &self.profile);
+                return;
+            }
+            self.result(ResultCode::Ok);
+        }
+        match &mut self.link {
             Link::Dialing { .. } => {
                 // Terminals commonly send LF immediately after the dial command's CR.
-                if byte != b'\n' {
+                if frame.byte != b'\n' {
                     self.hang_up();
                 }
             }
-            _ => self.command_byte(byte),
+            _ => self.command_byte(frame.byte, frame.end_edge, now),
         }
     }
 
-    fn command_byte(&mut self, byte: u8) {
+    fn command_byte(&mut self, byte: u8, edge: u64, now: Instant) {
         match byte {
             b'\r' => {
                 if self.profile.echo {
@@ -280,7 +306,7 @@ impl VirtualModem {
                     self.result(ResultCode::Error);
                 } else if !line.is_empty() {
                     let command = String::from_utf8(line).expect("AT command input is ASCII");
-                    if let Some(code) = self.execute(&command.to_ascii_uppercase()) {
+                    if let Some(code) = self.execute(&command.to_ascii_uppercase(), edge, now) {
                         self.result(code);
                     }
                 }
@@ -304,14 +330,14 @@ impl VirtualModem {
         }
     }
 
-    fn execute(&mut self, line: &str) -> Option<ResultCode> {
+    fn execute(&mut self, line: &str, edge: u64, now: Instant) -> Option<ResultCode> {
         let Some(mut commands) = line.trim_ascii().strip_prefix("AT") else {
             return Some(ResultCode::Error);
         };
         while let Some(command) = commands.trim_ascii_start().as_bytes().first().copied() {
             commands = &commands.trim_ascii_start()[1..];
             if command == b'D' {
-                return self.dial(commands);
+                return self.dial(commands, edge, now);
             }
             if command == b'S' {
                 if !self.register_command(&mut commands) {
@@ -341,6 +367,7 @@ impl VirtualModem {
                 ([0, b'O'], 0) if commands.trim_ascii().is_empty() => {
                     if let Link::Connected(call) = &mut self.link {
                         call.online = true;
+                        call.last_tx_edge = edge;
                         return Some(ResultCode::Connect);
                     }
                     return Some(ResultCode::NoCarrier);
@@ -392,7 +419,7 @@ impl VirtualModem {
         true
     }
 
-    fn dial(&mut self, target: &str) -> Option<ResultCode> {
+    fn dial(&mut self, target: &str, edge: u64, now: Instant) -> Option<ResultCode> {
         if self.has_call() {
             return Some(ResultCode::Error);
         }
@@ -402,7 +429,7 @@ impl VirtualModem {
             return Some(ResultCode::Error);
         };
         let host = host.to_owned();
-        let deadline = Instant::now() + Duration::from_secs(u64::from(self.profile.dial_seconds));
+        let deadline = now + Duration::from_secs(u64::from(self.profile.dial_seconds));
         let (sender, receiver) = mpsc::channel();
         // DNS and connect can block, even when subsequent socket I/O is nonblocking.
         if thread::Builder::new()
@@ -418,6 +445,11 @@ impl VirtualModem {
             result: receiver,
             deadline,
         };
+        // Leave room for two async characters (up to 12 bits each). A
+        // terminal's CRLF can straddle both host frames and TCP connect.
+        let baud = u64::from(self.baud.unwrap_or(300).max(1));
+        let lf_window = (24 * u64::from(CPU_EDGES_PER_SECOND)).div_ceil(baud);
+        self.dial_lf_until = Some(edge.saturating_add(lf_window));
         None
     }
 
@@ -516,32 +548,35 @@ fn connect(host: &str, port: u16, deadline: Instant) -> io::Result<TcpStream> {
 /// A nonblocking socket with bounded queues in each direction.
 struct Call {
     stream: TcpStream,
+    read_eof: bool,
     telnet: Option<Telnet>,
     incoming: VecDeque<u8>,
     outgoing: VecDeque<u8>,
     online: bool,
-    last_send: Instant,
+    last_tx_edge: u64,
     escapes: u8,
 }
 
 impl Call {
-    fn new(stream: TcpStream, mode: ModemMode, now: Instant) -> Self {
+    fn new(stream: TcpStream, mode: ModemMode, edge: u64) -> Self {
         Self {
             stream,
+            read_eof: false,
             telnet: (mode == ModemMode::Telnet).then(Telnet::default),
             incoming: VecDeque::new(),
             outgoing: VecDeque::new(),
             online: true,
-            last_send: now,
+            last_tx_edge: edge,
             escapes: 0,
         }
     }
 
-    fn check_escape(&mut self, now: Instant, profile: &Profile) -> bool {
-        let guard = guard_time(profile);
+    /// Finish an escape or release an incomplete sequence on the guest clock.
+    fn check_escape(&mut self, edge: u64, profile: &Profile) -> bool {
+        let guard = guard_edges(profile);
         if self.escapes == 0
-            || (guard.is_zero() && self.escapes < 3)
-            || now.duration_since(self.last_send) < guard
+            || (guard == 0 && self.escapes < 3)
+            || edge.saturating_sub(self.last_tx_edge) < guard
         {
             return false;
         }
@@ -550,44 +585,46 @@ impl Call {
             self.online = false;
             return true;
         }
-        self.flush_escapes(profile.escape_character);
+        self.flush_escapes(profile.escape_character, edge);
         false
     }
 
-    fn send(&mut self, byte: u8, now: Instant, profile: &Profile) {
-        let starts_escape =
-            self.escapes == 0 && now.duration_since(self.last_send) >= guard_time(profile);
-        if byte == profile.escape_character
-            && byte < 128
+    fn send(&mut self, frame: TransmittedFrame, profile: &Profile) {
+        let starts_escape = self.escapes == 0
+            && frame.start_edge.saturating_sub(self.last_tx_edge) >= guard_edges(profile);
+        if frame.byte == profile.escape_character
+            && frame.byte < 128
             && (starts_escape || (1..3).contains(&self.escapes))
         {
             self.escapes += 1;
         } else {
-            self.flush_escapes(profile.escape_character);
-            self.data_byte(byte, now);
+            self.flush_escapes(profile.escape_character, frame.end_edge);
+            self.data_byte(frame.byte, frame.end_edge);
         }
-        self.last_send = now;
+        self.last_tx_edge = frame.end_edge;
     }
 
-    fn flush_escapes(&mut self, escape: u8) {
+    fn flush_escapes(&mut self, escape: u8, edge: u64) {
         for _ in 0..std::mem::take(&mut self.escapes) {
-            self.data_byte(escape, self.last_send);
+            self.data_byte(escape, edge);
         }
     }
 
-    fn data_byte(&mut self, byte: u8, now: Instant) {
+    fn data_byte(&mut self, byte: u8, edge: u64) {
         if let Some(telnet) = &mut self.telnet {
-            telnet.send(byte, now, &mut self.outgoing);
+            telnet.send(byte, edge, &mut self.outgoing);
         } else {
             self.outgoing.push_back(byte);
         }
     }
 
-    /// Return false at EOF; leave unread bytes in TCP when the guest is behind.
-    fn poll_socket(&mut self) -> io::Result<bool> {
+    /// Keep the write side alive after peer FIN. TCP cannot distinguish a
+    /// write-half shutdown from a full peer close until a later write fails.
+    /// Leave unread bytes in TCP under pressure.
+    fn poll_socket(&mut self) -> io::Result<()> {
         while !self.outgoing.is_empty() {
             match self.stream.write(self.outgoing.as_slices().0) {
-                Ok(0) => return Ok(false),
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(count) => {
                     self.outgoing.drain(..count);
                 }
@@ -595,6 +632,9 @@ impl Call {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),
             }
+        }
+        if self.read_eof {
+            return self.stream.take_error()?.map_or(Ok(()), Err);
         }
         let mut buffer = [0; 1024];
         let mut count = buffer.len().min(SOCKET_BUFFER - self.incoming.len());
@@ -604,17 +644,20 @@ impl Call {
             count = count.min((SOCKET_BUFFER.saturating_sub(self.outgoing.len() + 2)) / 3);
         }
         if count == 0 {
-            return Ok(true);
+            return Ok(());
         }
         match self.stream.read(&mut buffer[..count]) {
-            Ok(0) => Ok(false),
+            Ok(0) => {
+                self.read_eof = true;
+                Ok(())
+            }
             Ok(read) => {
                 if let Some(telnet) = &mut self.telnet {
                     telnet.receive(&buffer[..read], &mut self.incoming, &mut self.outgoing);
                 } else {
                     self.incoming.extend(&buffer[..read]);
                 }
-                Ok(true)
+                Ok(())
             }
             Err(error)
                 if matches!(
@@ -622,32 +665,240 @@ impl Call {
                     io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                 ) =>
             {
-                Ok(true)
+                Ok(())
             }
             Err(error) => Err(error),
         }
     }
 }
 
-fn guard_time(profile: &Profile) -> Duration {
-    Duration::from_millis(u64::from(profile.guard_ticks) * 20)
+/// Hayes S12 is measured in fiftieths of a second.
+fn guard_edges(profile: &Profile) -> u64 {
+    u64::from(profile.guard_ticks) * (u64::from(CPU_EDGES_PER_SECOND) / 50)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kayproemu::machine::Kaypro10;
+    use kayproemu::rom::{ROM_SIZE, RomImages};
+    use std::net::{Shutdown, TcpListener};
+
+    /// Pair a nonblocking modem socket with a peer that has a bounded read.
+    fn loopback() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        (stream, peer)
+    }
+
+    /// Boot a synthetic transmitter with time for the pre-guard.
+    fn guest_transmitter(baud_code: u8, bytes: &[u8]) -> Kaypro10 {
+        let mut program = vec![
+            0x3e, baud_code, 0xd3, 0x00, // BAUDA.
+            0x3e, 0x04, 0xd3, 0x06, 0x3e, 0x44, 0xd3, 0x06, // WR4: x16, one stop bit.
+            0x3e, 0x05, 0xd3, 0x06, 0x3e, 0x68, 0xd3, 0x06, // WR5: 8-bit transmit.
+            0x0e, 32, 0x06, 0, 0x10, 0xfe, 0x0d, 0x20, 0xf9, // Wait over 20 ms.
+        ];
+        for &byte in bytes {
+            program.extend([
+                0xdb, 0x06, 0xe6, 4, 0x28, 0xfa, // Poll Tx Buffer Empty.
+                0x3e, byte, 0xd3, 0x04,
+            ]);
+        }
+        program.push(0x76); // HALT.
+        let mut monitor = [0; ROM_SIZE];
+        monitor[..program.len()].copy_from_slice(&program);
+        Kaypro10::new(RomImages::new(monitor, [0; ROM_SIZE]))
+    }
+
+    fn run_to_tx(machine: &mut Kaypro10, count: u64) -> u64 {
+        while machine.serial().transmitted(PORT) < count {
+            assert!(machine.elapsed_edges() < u64::from(CPU_EDGES_PER_SECOND));
+            machine.tick();
+        }
+        machine.elapsed_edges()
+    }
+
+    fn frame_at(byte: u8, edge: u64) -> TransmittedFrame {
+        TransmittedFrame {
+            byte,
+            start_edge: edge,
+            end_edge: edge + 1,
+        }
+    }
+
+    #[test]
+    #[ignore = "requires permission to bind a loopback TCP socket"]
+    fn peer_write_shutdown_keeps_guest_transmit_open() {
+        let (stream, mut peer) = loopback();
+        peer.write_all(b"ready").unwrap();
+        peer.shutdown(Shutdown::Write).unwrap();
+
+        let mut modem = VirtualModem::new(ModemMode::Raw);
+        modem.link = Link::Connected(Box::new(Call::new(stream, ModemMode::Raw, 0)));
+        let mut machine = guest_transmitter(0x0e, b"reply");
+        let mut edge = 0;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(&modem.link, Link::Connected(call) if call.read_eof) {
+            assert!(Instant::now() < deadline, "timed out waiting for peer FIN");
+            modem.pump(machine.serial_mut(), edge, Instant::now());
+            thread::yield_now();
+        }
+        assert_eq!(machine.serial().pending_receive(PORT), 5);
+        edge = run_to_tx(&mut machine, 5);
+        modem.pump(machine.serial_mut(), edge, Instant::now());
+        let mut reply = [0; 5];
+        peer.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"reply");
+        assert_eq!(modem.status(), "Online");
+        modem.hang_up();
+        assert_eq!(peer.read(&mut reply).unwrap(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires permission to bind a loopback TCP socket"]
+    fn queued_byte_inside_post_guard_cancels_escape_after_host_stall() {
+        let (stream, mut peer) = loopback();
+        let mut modem = VirtualModem::new(ModemMode::Raw);
+        modem.profile.guard_ticks = 1;
+        modem.link = Link::Connected(Box::new(Call::new(stream, ModemMode::Raw, 0)));
+        let mut machine = guest_transmitter(0x0e, b"+++X");
+
+        let third = run_to_tx(&mut machine, 3);
+        let now = Instant::now();
+        modem.pump(machine.serial_mut(), third, now);
+        assert!(matches!(&modem.link, Link::Connected(call) if call.escapes == 3));
+
+        let fourth = run_to_tx(&mut machine, 4);
+        let guard = guard_edges(&modem.profile);
+        assert!(fourth - third < guard);
+        for _ in 0..guard {
+            machine.tick();
+        }
+        let elapsed = machine.elapsed_edges();
+        modem.pump(machine.serial_mut(), elapsed, now + Duration::from_secs(2));
+        assert_eq!(modem.status(), "Online");
+        let mut output = [0; 4];
+        peer.read_exact(&mut output).unwrap();
+        assert_eq!(&output, b"+++X");
+    }
+
+    #[test]
+    #[ignore = "requires permission to bind a loopback TCP socket"]
+    fn slow_frames_do_not_look_like_wire_silence() {
+        for bytes in [b"X+++", b"+++X"] {
+            let (stream, mut peer) = loopback();
+            let mut modem = VirtualModem::new(ModemMode::Raw);
+            modem.profile.guard_ticks = 1;
+            modem.link = Link::Connected(Box::new(Call::new(stream, ModemMode::Raw, 0)));
+            let mut machine = guest_transmitter(5, bytes); // 300 baud, 33 ms per 8N1 frame.
+            let third = run_to_tx(&mut machine, 3);
+            let guard = guard_edges(&modem.profile);
+            for _ in 0..guard {
+                machine.tick();
+            }
+            let edge = machine.elapsed_edges();
+            assert_eq!(machine.serial().transmitted(PORT), 3);
+            assert_eq!(machine.serial().transmit_start_edge(PORT), Some(third));
+            modem.pump(machine.serial_mut(), edge, Instant::now());
+            assert_eq!(modem.status(), "Online");
+            let fourth = run_to_tx(&mut machine, 4);
+            assert!(fourth - third > guard);
+            modem.pump(machine.serial_mut(), fourth, Instant::now());
+            assert_eq!(modem.status(), "Online");
+            let mut output = [0; 4];
+            peer.read_exact(&mut output).unwrap();
+            assert_eq!(&output, bytes);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires permission to bind a loopback TCP socket"]
+    fn telnet_crlf_survives_host_delay_while_lf_is_in_flight() {
+        let (stream, mut peer) = loopback();
+        let mut modem = VirtualModem::new(ModemMode::Telnet);
+        modem.link = Link::Connected(Box::new(Call::new(stream, ModemMode::Telnet, 0)));
+        let mut machine = guest_transmitter(5, b"\r\n");
+        let cr = run_to_tx(&mut machine, 1);
+        let now = Instant::now();
+        modem.pump(machine.serial_mut(), cr, now);
+        assert_eq!(machine.serial().transmit_start_edge(PORT), Some(cr));
+        // Elapse wall time while LF is still shifting on the emulated UART.
+        modem.pump(machine.serial_mut(), cr, now + Duration::from_secs(2));
+        let lf = run_to_tx(&mut machine, 2);
+        modem.pump(machine.serial_mut(), lf, now + Duration::from_secs(2));
+        let mut output = [0; 2];
+        peer.read_exact(&mut output).unwrap();
+        assert_eq!(&output, b"\r\n");
+    }
+
+    #[test]
+    #[ignore = "requires permission to bind a loopback TCP socket"]
+    fn completed_post_guard_routes_next_byte_to_command_mode() {
+        let (stream, _peer) = loopback();
+        let mut modem = VirtualModem::new(ModemMode::Raw);
+        modem.profile.guard_ticks = 1;
+        modem.link = Link::Connected(Box::new(Call::new(stream, ModemMode::Raw, 0)));
+        let guard = guard_edges(&modem.profile);
+        let now = Instant::now();
+        for (offset, &byte) in b"+++".iter().enumerate() {
+            modem.send(frame_at(byte, guard + offset as u64), now);
+        }
+        for (offset, &byte) in b"AT\r".iter().enumerate() {
+            modem.send(frame_at(byte, 2 * guard + 3 + offset as u64), now);
+        }
+        assert_eq!(modem.status(), "Online command mode");
+        assert_eq!(modem.replies, *b"\r\nOK\r\nAT\r\r\nOK\r\n");
+        assert!(matches!(&modem.link, Link::Connected(call) if call.outgoing.is_empty()));
+    }
+
+    #[test]
+    #[ignore = "requires permission to bind a loopback TCP socket"]
+    fn dial_crlf_tail_is_consumed_even_after_fast_connect() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut modem = VirtualModem::new(ModemMode::Raw);
+        modem.baud = Some(1200);
+        let now = Instant::now();
+        let dial_edge = 8_000_000;
+        for byte in format!("ATDT{address}\r").bytes() {
+            modem.send(frame_at(byte, dial_edge), now);
+        }
+        let deadline = now + Duration::from_secs(5);
+        while matches!(modem.link, Link::Dialing { .. }) {
+            assert!(Instant::now() < deadline, "timed out connecting to peer");
+            modem.finish_transmit(dial_edge + 1, dial_edge + 1, Instant::now());
+            thread::yield_now();
+        }
+        assert_eq!(modem.status(), "Online");
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // The first LF is the dial terminator. The second is actual payload.
+        let frame = u64::from(CPU_EDGES_PER_SECOND) * 10 / 1200;
+        modem.send(frame_at(b'\n', dial_edge + frame), now);
+        modem.send(frame_at(b'X', dial_edge + 2 * frame), now);
+        modem.send(frame_at(b'\n', dial_edge + 3 * frame), now);
+        modem.poll_socket();
+        let mut output = [0; 2];
+        peer.read_exact(&mut output).unwrap();
+        assert_eq!(&output, b"X\n");
+    }
 
     #[test]
     fn hayes_profiles_control_echo_results_and_escape_timing() {
         let mut modem = VirtualModem::new(ModemMode::Raw);
+        let now = Instant::now();
         for &byte in b"ate0v0s12=5\r" {
-            modem.command_byte(byte);
+            modem.command_byte(byte, 0, now);
         }
         assert_eq!(modem.replies, b"ate0v0s12=5\r0\r".as_slice());
-        assert_eq!(guard_time(&modem.profile), Duration::from_millis(100));
+        assert_eq!(guard_edges(&modem.profile), 800_000);
         modem.replies.clear();
         for &byte in b"ATS12?\rATO\rATZ\r" {
-            modem.command_byte(byte);
+            modem.command_byte(byte, 0, now);
         }
         assert_eq!(modem.replies, b"\r\n005\r\n0\r3\r\r\nOK\r\n".as_slice());
         assert!(modem.profile.echo && modem.profile.verbose);

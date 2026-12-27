@@ -1,7 +1,7 @@
 //! Telnet framing and the options used by interactive BBS sessions.
 
+use kayproemu::cpu::CPU_EDGES_PER_SECOND;
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
 
 const IAC: u8 = 255;
 const DONT: u8 = 254;
@@ -11,10 +11,11 @@ const WILL: u8 = 251;
 const SB: u8 = 250;
 const SE: u8 = 240;
 const BINARY: u8 = 1;
-/// Allow a full maximum-length asynchronous frame plus host pump jitter.
-pub(super) fn cr_wait(baud: Option<u32>) -> Duration {
-    let baud = f64::from(baud.unwrap_or(300).max(1));
-    Duration::from_secs_f64(12.0 / baud + 0.020)
+/// Allow a maximum-length asynchronous frame plus 20 ms of guest idle time.
+pub(super) fn cr_wait(baud: Option<u32>) -> u64 {
+    let baud = u64::from(baud.unwrap_or(300).max(1));
+    let edges_per_second = u64::from(CPU_EDGES_PER_SECOND);
+    (12 * edges_per_second).div_ceil(baud) + edges_per_second / 50
 }
 
 #[derive(Default)]
@@ -34,7 +35,7 @@ pub(super) struct Telnet {
     local: u8,
     remote: u8,
     after_cr: bool,
-    pending_cr: Option<Instant>,
+    pending_cr: Option<u64>,
 }
 
 impl Telnet {
@@ -71,7 +72,7 @@ impl Telnet {
         }
     }
 
-    pub(super) fn send(&mut self, byte: u8, now: Instant, output: &mut VecDeque<u8>) {
+    pub(super) fn send(&mut self, byte: u8, edge: u64, output: &mut VecDeque<u8>) {
         if self.pending_cr.take().is_some() {
             output.push_back(b'\r');
             if byte == b'\n' {
@@ -81,7 +82,7 @@ impl Telnet {
             output.push_back(0);
         }
         if byte == b'\r' && self.local & BINARY == 0 {
-            self.pending_cr = Some(now);
+            self.pending_cr = Some(edge);
         } else {
             output.push_back(byte);
             if byte == IAC {
@@ -90,10 +91,10 @@ impl Telnet {
         }
     }
 
-    pub(super) fn flush_due(&mut self, now: Instant, wait: Duration, output: &mut VecDeque<u8>) {
+    pub(super) fn flush_due(&mut self, edge: u64, wait: u64, output: &mut VecDeque<u8>) {
         if self
             .pending_cr
-            .is_some_and(|at| now.saturating_duration_since(at) >= wait)
+            .is_some_and(|at| edge.saturating_sub(at) >= wait)
         {
             self.flush_cr(output);
         }
@@ -163,7 +164,7 @@ mod tests {
         assert_eq!(input, [b'X', b'\r', IAC]);
         assert_eq!(output, [IAC, DO, 1, IAC, WONT, 24]);
         output.clear();
-        let now = Instant::now();
+        let now = 0;
         telnet.send(b'\r', now, &mut output);
         telnet.receive(&[IAC, DO, 0], &mut input, &mut output);
         telnet.send(b'\r', now, &mut output);
@@ -175,7 +176,7 @@ mod tests {
     fn nvt_preserves_crlf_and_bounds_bare_cr_delay() {
         let mut telnet = Telnet::default();
         let mut output = VecDeque::new();
-        let now = Instant::now();
+        let now = 0;
         for &byte in b"a\r\nb\rc\r\r\n\xff" {
             telnet.send(byte, now, &mut output);
         }
@@ -198,7 +199,7 @@ mod tests {
     fn redundant_binary_refusal_keeps_pending_nvt_newline() {
         let mut telnet = Telnet::default();
         let mut output = VecDeque::new();
-        let now = Instant::now();
+        let now = 0;
         telnet.send(b'\r', now, &mut output);
         telnet.receive(&[IAC, DONT, 0], &mut VecDeque::new(), &mut output);
         telnet.send(b'\n', now, &mut output);
@@ -209,14 +210,15 @@ mod tests {
     fn low_baud_crlf_survives_separate_and_delayed_pumps() {
         let mut telnet = Telnet::default();
         let mut output = VecDeque::new();
-        let now = Instant::now();
+        let now = 0;
         let wait = cr_wait(Some(300));
-        assert!(wait > Duration::from_millis(40));
+        let forty_ms = u64::from(CPU_EDGES_PER_SECOND) / 25;
+        assert!(wait > forty_ms);
         telnet.send(b'\r', now, &mut output);
-        telnet.flush_due(now + Duration::from_millis(40), wait, &mut output);
+        telnet.flush_due(now + forty_ms, wait, &mut output);
         assert!(output.is_empty());
         // A delayed pump drains completed TX before checking the deadline.
-        let later = now + Duration::from_millis(200);
+        let later = now + u64::from(CPU_EDGES_PER_SECOND) / 5;
         telnet.send(b'\n', later, &mut output);
         telnet.flush_due(later, wait, &mut output);
         assert!(output.iter().copied().eq(b"\r\n".iter().copied()));

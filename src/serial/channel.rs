@@ -2,6 +2,8 @@
 
 use std::collections::VecDeque;
 
+use super::TransmittedFrame;
+
 pub(super) const PARITY_ERROR: u8 = 0x10;
 pub(super) const RX_OVERRUN: u8 = 0x20;
 pub(super) const FRAMING_ERROR: u8 = 0x40;
@@ -41,6 +43,7 @@ struct Received {
 }
 
 struct Shift<T> {
+    start: u64,
     due: u64,
     data: T,
 }
@@ -53,7 +56,7 @@ pub(super) struct Channel {
     pub(super) received: u64,
     pub(super) transmitted: u64,
     input: VecDeque<u8>,
-    output: VecDeque<u8>,
+    output: VecDeque<TransmittedFrame>,
     fifo: VecDeque<Received>,
     receive: Option<Shift<Received>>,
     send: Option<Shift<u8>>,
@@ -116,8 +119,12 @@ impl Channel {
         self.input.len() + usize::from(self.receive.is_some())
     }
 
-    pub(super) fn take_output(&mut self) -> Option<u8> {
+    pub(super) fn take_output(&mut self) -> Option<TransmittedFrame> {
         self.output.pop_front()
+    }
+
+    pub(super) fn transmit_start_edge(&self) -> Option<u64> {
+        self.send.as_ref().map(|frame| frame.start)
     }
 
     pub(super) fn set_modem(&mut self, cts: bool, dcd: bool) {
@@ -258,7 +265,11 @@ impl Channel {
         }
         if self.send.as_ref().is_some_and(|frame| frame.due <= now) {
             let frame = self.send.take().unwrap();
-            self.output.push_back(frame.data);
+            self.output.push_back(TransmittedFrame {
+                byte: frame.data,
+                start_edge: frame.start,
+                end_edge: frame.due,
+            });
             self.transmitted += 1;
         }
         if let Some(clock) = clock
@@ -277,6 +288,7 @@ impl Channel {
                     (expected, data & bit_mask(bits), 0)
                 };
                 self.receive = Some(Shift {
+                    start: now,
                     due: now + wire_duration,
                     data: Received {
                         data,
@@ -291,6 +303,7 @@ impl Channel {
             {
                 let bits = self.transmit_bits();
                 self.send = Some(Shift {
+                    start: now,
                     due: now + self.frame_duration(clock, bits),
                     data: data & bit_mask(bits),
                 });

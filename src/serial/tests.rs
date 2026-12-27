@@ -193,3 +193,33 @@ fn first_character_mode_locks_special_character_until_error_reset() {
     serial.reti();
     assert!(!serial.irq());
 }
+
+#[test]
+fn transmitted_frame_reports_completion_edge_and_shares_byte_drain() {
+    let mut serial = SerialPorts::new();
+    configure_keyboard(&mut serial);
+    serial.write(KEYBOARD_DATA, 0x41);
+    assert_eq!(serial.transmit_start_edge(SerialPort::Keyboard), None);
+    serial.tick(10);
+    assert_eq!(serial.transmit_start_edge(SerialPort::Keyboard), Some(10));
+    serial.write(KEYBOARD_DATA, 0x42);
+    assert_eq!(serial.transmit_start_edge(SerialPort::Keyboard), Some(10));
+    // A late tick must report the frame deadline, not the tick time.
+    serial.tick(10 + KEYBOARD_FRAME_EDGES + 7);
+    assert_eq!(
+        serial.take_transmitted_frame(SerialPort::Keyboard),
+        Some(TransmittedFrame {
+            byte: 0x41,
+            start_edge: 10,
+            end_edge: 10 + KEYBOARD_FRAME_EDGES
+        })
+    );
+    assert_eq!(
+        serial.transmit_start_edge(SerialPort::Keyboard),
+        Some(10 + KEYBOARD_FRAME_EDGES + 7)
+    );
+    serial.tick(10 + 2 * KEYBOARD_FRAME_EDGES + 7);
+    assert_eq!(serial.transmit_start_edge(SerialPort::Keyboard), None);
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), Some(0x42));
+    assert_eq!(serial.take_transmitted_frame(SerialPort::Keyboard), None);
+}
