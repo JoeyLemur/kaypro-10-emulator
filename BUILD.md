@@ -56,6 +56,48 @@ python3 scripts/package-macos.py "target/macos/Kaypro 10 Test.app"
 
 [Launch the macOS app](USAGE.md#run-the-sdl3-frontend-on-macos)
 
+## Debian Linux GUI build
+
+**Untested procedure.** These steps assume Debian 13 (Trixie). Install a
+current stable Rust toolchain using rustup.
+[Rust installer](https://rustup.rs/) · [Debian SDL3 development package](https://packages.debian.org/trixie/libsdl3-dev)
+
+```sh
+sudo apt update
+sudo apt install build-essential pkgconf libsdl3-dev
+cargo build --release --locked --features gui
+```
+
+The executable is `target/release/kayproemu`.
+
+## Windows x64 GUI build
+
+**Untested procedure.** Install rustup and Visual Studio Build Tools with
+the **Desktop development with C++** workload, x64 MSVC tools, and a Windows
+SDK. Run the commands from the repository root in Developer PowerShell for
+Visual Studio configured for x64.
+[Rust MSVC prerequisites](https://rust-lang.github.io/rustup/installation/windows-msvc.html) · [Visual Studio developer shells](https://learn.microsoft.com/en-us/visualstudio/ide/reference/command-prompt-powershell)
+
+Extract the SDL3 MSVC development archive under your home directory. Set
+`$sdlLib` to its `lib\x64` directory, which contains `SDL3.lib` and
+`SDL3.dll`. The environment settings below direct the linker to that SDL3
+copy for this PowerShell session.
+[SDL3 3.4.22 MSVC development archive](https://libsdl.org/release/SDL3-devel-3.4.22-VC.zip) · [MSVC library search path](https://learn.microsoft.com/en-us/cpp/build/reference/linking)
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-msvc
+$sdlLib = Join-Path $env:USERPROFILE 'SDL3-3.4.22\lib\x64'
+$env:SDL3_NO_PKG_CONFIG = '1'
+$env:VCPKGRS_NO_SDL3 = '1'
+$env:LIB = "$sdlLib;$env:LIB"
+cargo +stable-x86_64-pc-windows-msvc build --release --locked --features gui `
+    --target x86_64-pc-windows-msvc
+Copy-Item (Join-Path $sdlLib 'SDL3.dll') 'target\x86_64-pc-windows-msvc\release\'
+```
+
+The executable is `target\x86_64-pc-windows-msvc\release\kayproemu.exe`,
+with `SDL3.dll` in the same directory.
+
 ## Cross-compile the headless library
 
 These headless library builds were verified from Apple Silicon macOS. Use the
