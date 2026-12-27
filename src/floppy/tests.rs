@@ -428,7 +428,9 @@ fn multiple_read_advances_the_sector_register_and_reports_the_missing_record() {
 
 /// Read a whole stream and verify the density's byte interval.
 fn read_stream(fdc: &mut Wd1793, length: usize, byte_clocks: u64) -> Vec<u8> {
-    clock_until(fdc, REVOLUTION, Wd1793::drq);
+    // A command issued just after Read Address may wait through another
+    // revolution and the gap after the newly matched ID.
+    clock_until(fdc, REVOLUTION + 43 * byte_clocks, Wd1793::drq);
     let first = fdc.time;
     (0..length)
         .map(|index| {
@@ -475,13 +477,24 @@ fn imd_preserves_mapped_address_fields_interleave_and_sector_status() {
     fdc.write_register(2, 18);
     fdc.write_register(0, 0x92); // A bad CRC also terminates a multiple-record read.
     assert_eq!(read_stream(&mut fdc, 128, BYTE_CLOCKS), [0xa5; 128]);
-    clock_until(&mut fdc, 3 * BYTE_CLOCKS, Wd1793::intrq);
+    for _ in 0..2 * BYTE_CLOCKS - 1 {
+        fdc.tick();
+    }
+    assert_eq!(fdc.status(), 1); // BUSY stays set while the CRC is shifting in.
+    assert!(!fdc.intrq());
+    fdc.tick();
+    assert!(fdc.intrq());
     assert_eq!(fdc.read_register(2), 18);
     assert_eq!(fdc.read_register(0), CRC_ERROR | DELETED_OR_WRITE_FAULT);
 
     fdc.write_register(2, 14);
     fdc.write_register(0, 0x82);
-    clock_until(&mut fdc, 4 * REVOLUTION, Wd1793::intrq);
+    clock_until(&mut fdc, REVOLUTION, |fdc| {
+        matches!(fdc.state, State::MissingDataMark)
+    });
+    let id_end = fdc.time;
+    clock_until(&mut fdc, 43 * BYTE_CLOCKS, Wd1793::intrq);
+    assert_eq!(fdc.time - id_end, 43 * BYTE_CLOCKS);
     assert_eq!(fdc.read_register(0), RECORD_NOT_FOUND);
     assert!(!fdc.drq());
 
@@ -522,6 +535,11 @@ fn imd_single_density_tracks_require_fm_and_use_64_clock_bytes() {
 
     fdc.write_register(2, 1);
     fdc.write_register(0, 0x80);
+    let command_edge = fdc.time;
+    clock_until(&mut fdc, REVOLUTION + 30 * fm_clocks, Wd1793::drq);
+    // Read Address already passed the ID. Read Sector waits for its next
+    // appearance, plus the gap, sync field and data mark in single density.
+    assert_eq!(fdc.time - command_edge, REVOLUTION + 18 * fm_clocks);
     assert_eq!(read_stream(&mut fdc, 128, fm_clocks), [0xe5; 128]);
     clock_until(&mut fdc, 3 * fm_clocks, Wd1793::intrq);
     assert_eq!(fdc.read_register(0), 0);

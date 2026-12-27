@@ -65,7 +65,8 @@ pub struct Video {
     character_phase: u8,
     column: u16,
     line: u16,
-    frame: u64,
+    cursor_frame: u8,
+    attribute_fields: u8,
     display_start: u16,
     in_reset: bool,
     ram_writes: [u64; 2],
@@ -88,7 +89,8 @@ impl Video {
             character_phase: 0,
             column: 0,
             line: 0,
-            frame: 0,
+            cursor_frame: 0,
+            attribute_fields: 0,
             display_start: 0,
             in_reset: true,
             ram_writes: [0; 2],
@@ -101,6 +103,7 @@ impl Video {
     pub(crate) fn reset(&mut self) {
         self.column = 0;
         self.line = 0;
+        self.cursor_frame = 0;
         self.display_start = self.register_pair(12);
         self.write_latch = None;
         self.update = None;
@@ -200,12 +203,7 @@ impl Video {
                 u16::from(self.registers[3] & 0x0f),
                 timing.line_clocks,
             ),
-            vsync: sync_pulse(
-                self.line,
-                u16::from(self.registers[7]) * timing.character_height,
-                u16::from((self.registers[3] >> 4).wrapping_sub(1) & 0x0f) + 1,
-                timing.frame_lines,
-            ),
+            vsync: self.vertical_sync(timing),
             ..RasterSample::default()
         };
         if let Some(column) = display_column.filter(|&c| c < timing.columns && row < timing.rows) {
@@ -243,17 +241,16 @@ impl Video {
         let cell = usize::from(self.scan_address(row, column)) & (VIDEO_PLANE_SIZE - 1);
         let attribute = self.attributes()[cell];
         let mut dots = self.glyph_row(self.characters()[cell], raster);
-        if attribute & 0x04 != 0 && self.frame & 32 != 0 {
+        if attribute & 0x04 != 0 && self.attribute_fields & 32 != 0 {
             dots = 0;
         }
-        if attribute & 0x08 != 0 && raster & 0x0f == 15 {
-            dots = 0xff;
-        }
+        // U14 XORs the blink-gated glyph with underline, inverse, and cursor.
+        let underline = attribute & 0x08 != 0 && raster & 0x0f == 15;
         let cursor = beam_column
             .checked_sub(u16::from(self.registers[8] & 0x20 != 0))
             .is_some_and(|c| self.scan_address(row, c) == self.register_pair(14))
             && self.cursor_visible(raster);
-        if (attribute & 1 != 0) ^ cursor {
+        if (attribute & 1 != 0) ^ cursor ^ underline {
             dots = !dots;
         }
         (dots, attribute & 0x02 != 0)
@@ -331,12 +328,17 @@ impl Video {
         let timing = self.timing();
         self.column += 1;
         if self.column >= timing.line_clocks {
+            let was_syncing = self.vertical_sync(timing);
             self.column = 0;
             self.line += 1;
             if self.line >= timing.frame_lines {
                 self.line = 0;
-                self.frame += 1;
+                self.cursor_frame = self.cursor_frame.wrapping_add(1);
                 self.display_start = self.register_pair(12);
+            }
+            // U9 counts vertical-sync pulses independently of the 6545 reset.
+            if !was_syncing && self.vertical_sync(timing) {
+                self.attribute_fields = self.attribute_fields.wrapping_add(1);
             }
         }
 
@@ -404,10 +406,21 @@ impl Video {
         let on = match self.registers[10] >> 5 {
             0 => true,
             1 => false,
-            2 => self.frame & 8 == 0,
-            _ => self.frame & 16 == 0,
+            2 => self.cursor_frame & 8 == 0,
+            _ => self.cursor_frame & 16 == 0,
         };
         on && ((self.registers[10] & 0x1f)..=self.registers[11]).contains(&raster)
+    }
+
+    /// Sample the active-high vertical sync used by the external blink counter.
+    fn vertical_sync(&self, timing: VideoTiming) -> bool {
+        let width = self.registers[3] >> 4;
+        sync_pulse(
+            self.line,
+            u16::from(self.registers[7]) * timing.character_height,
+            u16::from(if width == 0 { 16 } else { width }),
+            timing.frame_lines,
+        )
     }
 }
 
@@ -571,5 +584,31 @@ mod tests {
         assert_eq!(video.timing().columns, 12);
         assert_eq!(video.characters()[0], 0x81);
         assert_eq!(video.attributes()[0], 3);
+    }
+
+    #[test]
+    fn underline_toggles_glyph_dots_after_the_external_blink_gate() {
+        let mut rom = [0; ROM_SIZE];
+        rom[15] = 0x3c;
+        let mut video = Video::new(rom);
+        register(&mut video, 0, 1); // Two character clocks per line.
+        register(&mut video, 1, 1);
+        register(&mut video, 3, 0x10); // One-line vertical sync.
+        register(&mut video, 4, 1); // Two rows per frame.
+        register(&mut video, 6, 1);
+        register(&mut video, 7, 1); // Sync starts at line 16.
+        register(&mut video, 9, 15);
+        register(&mut video, 10, 0x40); // Blinking 6545 cursor.
+        video.vram[VIDEO_PLANE_SIZE] = 0x0c; // Underline and character blink.
+        assert_eq!(video.displayed_dots(0, 15, 0, 0).0, !0x3c);
+
+        clocks(&mut video, 31 * 64 + 32);
+        assert_eq!(video.cursor_frame, 31);
+        assert_eq!(video.attribute_fields, 32); // Clocked by VSYNC before frame end.
+        assert!(!video.cursor_visible(0));
+        assert_eq!(video.displayed_dots(0, 15, 0, 0).0, 0xff);
+        video.reset();
+        assert!(video.cursor_visible(0));
+        assert_eq!(video.attribute_fields, 32); // U9 has no board reset input.
     }
 }

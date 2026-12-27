@@ -216,6 +216,12 @@ impl Wd1002 {
         if now < until {
             return;
         }
+        // The implied seek precedes the ID search, including searches that fail.
+        if matches!(operation, Operation::Read(_) | Operation::Write(_))
+            && self.task.cylinder < CYLINDERS
+        {
+            self.cylinder = self.task.cylinder;
+        }
         match operation {
             Operation::Diagnose => {
                 // Self-test reports code 1 in the error register with ERR clear.
@@ -316,6 +322,7 @@ impl Wd1002 {
                     self.reject(now, ERROR_ID_NOT_FOUND);
                 }
             }
+            // The WD1002 requires DMA mode for multiple-sector reads.
             // HDLOC also uses the odd encodings of the sector commands.
             0x20..=0x23 | 0x28..=0x2f => self.start_read(
                 now,
@@ -399,7 +406,6 @@ impl Wd1002 {
             .and_then(|size| Ok((size, self.checked_sector(size)?)));
         match result {
             Ok((size, address)) => {
-                self.cylinder = self.task.cylinder;
                 let disk = self.disk.as_ref().unwrap();
                 let (payload, extra) = self.buffer.split_at_mut(size.bytes());
                 payload.copy_from_slice(disk.sector(address));
@@ -523,7 +529,6 @@ impl Wd1002 {
                         return;
                     }
                 };
-                self.cylinder = self.task.cylinder;
                 let ecc = long.then(|| check_bytes[..ECC_BYTES].try_into().unwrap());
                 self.disk
                     .as_mut()
@@ -539,7 +544,6 @@ impl Wd1002 {
                 let track = self
                     .track_index()
                     .expect("format accepted for a valid track");
-                self.cylinder = self.task.cylinder;
                 if self
                     .disk
                     .as_mut()

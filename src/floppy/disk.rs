@@ -76,6 +76,14 @@ impl Encoding {
         self.id_end() + self.pre_write_gap() + self.sync_bytes() + 1
     }
 
+    /// Bytes allowed after the ID CRC to find the data address mark.
+    pub(super) fn data_mark_window(self) -> u64 {
+        match self {
+            Self::Fm => 30,
+            Self::Mfm => 43,
+        }
+    }
+
     /// Prefix the mark with its synchronization bytes and return the CRC seed.
     fn mark(self, bytes: &mut [u8], at: usize, mark: u8) -> u16 {
         let mark_at = at + self.sync_bytes();

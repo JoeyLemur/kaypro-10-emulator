@@ -51,7 +51,6 @@ enum ReadEnd {
 
 enum State {
     Idle,
-    Complete,
     Position(Motion),
     PositionDone,
     Settle(Search),
@@ -63,6 +62,11 @@ enum State {
         bytes: Vec<u8>,
         cursor: usize,
         end: ReadEnd,
+    },
+    MissingDataMark,
+    ReadSectorCrc {
+        deleted: bool,
+        bad_crc: bool,
     },
     WriteSector {
         location: Location,
@@ -317,6 +321,8 @@ impl Wd1793 {
         matches!(
             self.state,
             State::Read { .. }
+                | State::MissingDataMark
+                | State::ReadSectorCrc { .. }
                 | State::WritePreamble { .. }
                 | State::WriteSector { .. }
                 | State::WriteTrack { .. }
@@ -488,7 +494,6 @@ impl Wd1793 {
     /// Move out of head settling or advance a due byte/step event.
     fn advance(&mut self) {
         match std::mem::replace(&mut self.state, State::Idle) {
-            State::Complete => self.finish(),
             State::Position(motion) => self.position(motion),
             State::PositionDone => self.position_done(),
             State::Settle(operation) => {
@@ -504,6 +509,18 @@ impl Wd1793 {
                 }
             }
             State::Read { bytes, cursor, end } => self.read_byte(bytes, cursor, end),
+            State::MissingDataMark => self.fail(RECORD_NOT_FOUND),
+            State::ReadSectorCrc { deleted, bad_crc } => {
+                self.errors &= !DELETED_OR_WRITE_FAULT;
+                if deleted {
+                    self.errors |= DELETED_OR_WRITE_FAULT;
+                }
+                if bad_crc {
+                    self.fail(CRC_ERROR);
+                } else {
+                    self.end_sector(false);
+                }
+            }
             State::WritePreamble { location, length } => {
                 if self.drq {
                     self.fail(LOST_DATA);
@@ -557,7 +574,6 @@ impl Wd1793 {
             if self.phase.is_multiple_of(byte_clocks) {
                 let offset = match operation {
                     Search::Address => encoding.id_end() - 5, // First ID byte out of the shifter.
-                    Search::Sector { write: false } => encoding.data_start() + 1,
                     _ => encoding.id_end(),
                 };
                 let byte = (self.phase / byte_clocks) as usize;
@@ -618,13 +634,25 @@ impl Wd1793 {
                         );
                     }
                 } else if let SectorData::Available { deleted, bad_crc } = sector.data {
-                    self.read_byte(
-                        disk.payload(sector).to_vec(),
-                        0,
-                        ReadEnd::Sector { deleted, bad_crc },
+                    // The ID has matched. Wait for the data mark and the first byte
+                    // to pass the shifter before publishing the payload.
+                    let encoding = track.encoding;
+                    let delay = (encoding.data_start() + 1 - encoding.id_end()) as u64;
+                    self.schedule(
+                        State::Read {
+                            bytes: disk.payload(sector).to_vec(),
+                            cursor: 0,
+                            end: ReadEnd::Sector { deleted, bad_crc },
+                        },
+                        delay * encoding.byte_clocks(),
                     );
                 } else {
-                    return false;
+                    // An ID without a DAM fails on this record, not at the index limit.
+                    let encoding = track.encoding;
+                    self.schedule(
+                        State::MissingDataMark,
+                        encoding.data_mark_window() * encoding.byte_clocks(),
+                    );
                 }
             }
             _ => return false,
@@ -681,17 +709,11 @@ impl Wd1793 {
             match end {
                 ReadEnd::Command => self.finish(),
                 ReadEnd::Sector { deleted, bad_crc } => {
-                    self.errors &= !DELETED_OR_WRITE_FAULT;
-                    if deleted {
-                        self.errors |= DELETED_OR_WRITE_FAULT;
-                    }
-                    let crc_clocks = 2 * self.encoding().byte_clocks();
-                    if bad_crc {
-                        self.errors |= CRC_ERROR;
-                        self.schedule(State::Complete, crc_clocks);
-                    } else {
-                        self.end_sector(false, crc_clocks);
-                    }
+                    // One CRC byte already elapsed at the last data deadline.
+                    self.schedule(
+                        State::ReadSectorCrc { deleted, bad_crc },
+                        self.encoding().byte_clocks(),
+                    );
                 }
             }
         }
@@ -706,7 +728,7 @@ impl Wd1793 {
                 &bytes,
                 self.command & 1 != 0,
             );
-            self.end_sector(true, 0);
+            self.end_sector(true);
         } else {
             bytes.push(self.consume_write_data());
             self.drq = bytes.len() < length;
@@ -751,14 +773,12 @@ impl Wd1793 {
     }
 
     /// A multiple-record command advances the sector register after each record.
-    fn end_sector(&mut self, write: bool, delay: u64) {
+    fn end_sector(&mut self, write: bool) {
         if self.command & 0x10 != 0 {
             self.sector = self.sector.wrapping_add(1);
-            self.schedule(State::Settle(Search::Sector { write }), delay.max(1));
-        } else if delay == 0 {
-            self.finish();
+            self.schedule(State::Settle(Search::Sector { write }), 1);
         } else {
-            self.schedule(State::Complete, delay);
+            self.finish();
         }
     }
 }

@@ -2,7 +2,7 @@
 
 mod channel;
 
-use channel::{Channel, Clock};
+use channel::{Channel, Clock, InterruptControl};
 
 const CRYSTAL_HZ: u64 = 5_068_800;
 // WD1943/COM8116 with the 5.0688 MHz crystal fitted at Y1.
@@ -264,8 +264,15 @@ impl SerialPorts {
         } else {
             let register = std::mem::take(&mut channel.pointer);
             if register == 0 {
-                if channel.command(data) && index & 1 == 0 {
-                    self.release_interrupt(index);
+                match channel.command(data) {
+                    InterruptControl::Return if index & 1 == 0 => {
+                        self.release_interrupt(index);
+                    }
+                    InterruptControl::ChannelReset if index & 1 == 0 => {
+                        // A reset on channel A also resets this SIO's priority logic.
+                        self.channels[index + 1].in_service = 0;
+                    }
+                    _ => {}
                 }
             } else if register != 2 || index & 1 != 0 {
                 channel.write_register(register, data);

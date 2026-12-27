@@ -112,8 +112,7 @@ cargo doc --locked --no-deps
 
 The headless library cross-builds below were verified from Apple Silicon
 macOS. A rustup-managed toolchain supplies the target standard libraries.
-The future SDL3 application will also need the target platform's linker,
-SDK, and SDL3 build or library.
+A native GUI build needs the target platform's linker, SDK, and SDL3.
 [Rust target support](https://doc.rust-lang.org/rustc/platform-support.html) · [Rust SDL3 bindings](https://docs.rs/sdl3/)
 
 ```sh
@@ -139,10 +138,23 @@ final-state and T-state bus-trace suites. The corpus samples whole T-states.
 The pin tests exercise half-cycle edges, interrupts, and wait states separately.
 [SingleStepTests fixture revision](https://github.com/SingleStepTests/z80/tree/ebe1875d48f374bcfd4b505d8eb8ee751568b5f7)
 
-## Machine roadmap
+## Hardware verification
 
-Add the SDL3 frontend and verify native desktop builds on macOS, Windows,
-and Linux.
+| Check | Result |
+| --- | --- |
+| Z80A and board bus tests | Opcode fetch, refresh, wait sampling, interrupt entry, ROM banking, and HALT-gated floppy NMI verified with synthetic programs. |
+| Original monitor `81-302.u42` | The video and floppy trace rows matched their archived baselines. The serial trace matched byte for byte. The `k10hload.td0` reload produced a Winchester that cold-booted to the CP/M 2.2H prompt. |
+| Original Winchester diagnostics | `CHECK` validated all 20,808 sectors with no controller errors. On a separate scratch image, `CHECK` found all 17 sector errors injected by `HDLOC` after export and remount, and `BADLIM` reported three bad allocation blocks. |
+| Universal monitor `81-478.u42` | CP/M 2.2u1 reached its prompt. The unmodified Disk Exerciser completed one pass on A: and B: with zero errors and restored the image byte for byte. |
+
+The model uses generated floppy tracks, fixed Winchester media delays,
+frame-level serial I/O, and digital video timing. Physical bus captures
+are still needed to verify peripheral phase timing, including the Universal
+video gate array. The optional Universal RTC and onboard modem remain
+outside the model. [Original board and reset](docs/board-81-180.md) ·
+[Video timing](docs/video-81-180.md) · [Floppy timing](docs/floppy-81-180.md) ·
+[Serial I/O](docs/serial-81-180.md) · [Winchester diagnostics](docs/diagnostics.md) ·
+[Universal boot and Disk Exerciser](docs/universal-boot.md)
 
 Keep firmware, disk images and reference scans local unless their terms
 permit redistribution. See [third-party notices](THIRD_PARTY.md).

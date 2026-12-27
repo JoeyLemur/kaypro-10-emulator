@@ -43,6 +43,8 @@ The two SIOs model asynchronous WR0–WR7 programming, RR0–RR2, a three-byte
 receive FIFO, a transmit holding register, and a separate transmit shift
 register. The board tracks receive, transmit, and modem-status interrupt
 requests, including the WR1 status-vector option and in-service priority.
+A WR0 Channel A reset also releases in-service interrupts on Channel B of
+the same SIO.
 In Interrupt on First Character mode, a framing error or receive overrun
 holds the affected FIFO entry and its status until WR0 Error Reset. CTS
 and DCD changes latch RR0 regardless of WR1. The external/status
@@ -53,6 +55,12 @@ can expose a later change and generate a new request.
 Host endpoints exchange bytes at emulated frame boundaries. Keyboard
 input uses fixed 8N1 framing and samples it with the guest's SIO divisor.
 Other endpoints accept bytes using the programmed asynchronous format.
+For receive words under eight data bits, the FIFO keeps the parity bit
+when enabled and fills unused high bits with ones. In transmit
+five-or-less mode, a leading-one marker in the written byte selects
+the number of data bits sent.
+[Zilog Z80 CPU Peripherals, WR0 and WR3–WR5](https://www.z80.info/zip/um0081.pdf#page=295)
+
 Synchronous protocols, hardware DMA and WAIT/READY, and the keyboard's
 internal key scanning and sound are outside the byte-level model.
 

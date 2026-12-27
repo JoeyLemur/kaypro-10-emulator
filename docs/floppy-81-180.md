@@ -28,6 +28,13 @@ write protect on disk writes. The model starts rotation at nominal
 speed, generates decoded bytes in place of the WD9216 signal, and
 applies the interrupt gate as a digital level.
 
+A Read Sector must match the ID before starting the data transfer. If the
+ID matches and the data mark is missing, the command reports Record Not
+Found after 30 FM or 43 MFM byte periods. When data is present, status
+and INTRQ reflect completion after both CRC bytes. A bad data CRC stops
+a multiple-record read on the failing sector.
+[FD179x datasheet, Type II commands](https://www.bitsavers.org/components/westernDigital/FD179X-01_Data_Sheet_Oct1979.pdf#page=12)
+
 ## Supported disk images
 
 Mount an image with `--floppy FILE`. By default it is inserted at reset.
@@ -108,7 +115,10 @@ cargo run --release --locked -- \
   --boot-rom roms/81-302.u42 \
   --character-rom roms/81-187.u31 \
   --floppy "$disk" --t-states 21832000 > /tmp/81-302-floppy.csv
-diff -u docs/traces/81-302-floppy.csv /tmp/81-302-floppy.csv
+floppy_rows() {
+  awk -F, '$5 == "floppy" || /^# floppy / || /^# repeated floppy /' "$1"
+}
+diff -u <(floppy_rows docs/traces/81-302-floppy.csv) <(floppy_rows /tmp/81-302-floppy.csv)
 rm "$disk"
 ```
 
@@ -122,9 +132,9 @@ rm "$disk"
 | 43,660,856–43,662,136 | Six DRQ assertions, each 256 CPU edges apart, wake six HALTs. The monitor reads six ID bytes from port `$13`. |
 | 43,662,392–43,662,462 | INTRQ wakes the final HALT and the monitor reads status `$00`. |
 
-At 25 million T-states with the same synthetic image, the monitor also
-completes a 512-byte Read Sector from RAM-resident code, with status
-`$00` at edge 44,472,954. Encoding the same image as an IMD with the same
+In the original run at 25 million T-states with the same synthetic image,
+the monitor completed a 512-byte Read Sector from RAM-resident code with
+status `$00` at edge 44,472,954. Encoding the same image as an IMD with the same
 sector order reproduces both traces byte-for-byte. The `k10hload.td0` image
 and its ImageDisk export also produced identical traces through 25 million
 T-states. With no image, the first Restore follows the same sequence. The

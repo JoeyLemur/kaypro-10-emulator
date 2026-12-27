@@ -16,6 +16,13 @@ const TX_UNDERRUN: u8 = 0x40;
 const FIFO_DEPTH: usize = 3;
 const CHARACTER_BITS: [u8; 4] = [5, 7, 6, 8];
 
+/// WR0 operations that also affect the controller's shared daisy chain.
+pub(super) enum InterruptControl {
+    Unchanged,
+    ChannelReset,
+    Return,
+}
+
 /// The ratio of CPU edges to cycles at a serial clock input.
 #[derive(Clone, Copy)]
 pub(super) struct Clock {
@@ -166,8 +173,12 @@ impl Channel {
         CHARACTER_BITS[usize::from(self.wr[3] >> 6)]
     }
 
-    fn transmit_bits(&self) -> u8 {
-        CHARACTER_BITS[usize::from((self.wr[5] >> 5) & 3)]
+    fn transmit_bits(&self, data: u8) -> u8 {
+        match (self.wr[5] >> 5) & 3 {
+            // In five-or-less mode each leading one shortens the word by one bit.
+            0 => 5 - data.leading_ones().min(4) as u8,
+            code => CHARACTER_BITS[usize::from(code)],
+        }
     }
 
     fn rx_enabled(&self) -> bool {
@@ -221,8 +232,8 @@ impl Channel {
         }
     }
 
-    /// Apply commands written through WR0. Return true for Return From Interrupt.
-    pub(super) fn command(&mut self, value: u8) -> bool {
+    /// Apply WR0 and report commands that also affect interrupt priority.
+    pub(super) fn command(&mut self, value: u8) -> InterruptControl {
         if value & 0xc0 == 0xc0 {
             self.underrun = false;
         }
@@ -236,7 +247,10 @@ impl Channel {
                 self.external_latch = changed.then_some(self.modem);
                 self.external_interrupt = changed && self.wr[1] & 1 != 0;
             }
-            3 => self.reset(),
+            3 => {
+                self.reset();
+                return InterruptControl::ChannelReset;
+            }
             4 => self.first_rx = true,
             5 => self.tx_interrupt = false,
             6 => {
@@ -245,10 +259,10 @@ impl Channel {
                     front.errors = 0;
                 }
             }
-            7 => return true,
+            7 => return InterruptControl::Return,
             _ => {}
         }
-        false
+        InterruptControl::Unchanged
     }
 
     /// Report RX (with optional special vector), TX, and external/status requests.
@@ -310,7 +324,9 @@ impl Channel {
                     let (sampled, errors) = self.sample_keyboard(data, bits);
                     (clock.duration(20 * 16), sampled, errors)
                 } else {
-                    (expected, data & bit_mask(bits), 0)
+                    let data = data & bit_mask(bits);
+                    let parity = (self.wr[4] & 1 != 0).then(|| self.parity_bit(data));
+                    (expected, receive_character(data, bits, parity), 0)
                 };
                 self.receive = Some(Shift {
                     start: now,
@@ -326,7 +342,7 @@ impl Channel {
                 && self.tx_enabled()
                 && let Some(data) = self.holding.take()
             {
-                let bits = self.transmit_bits();
+                let bits = self.transmit_bits(data);
                 self.send = Some(Shift {
                     start: now,
                     due: now + self.frame_duration(clock, bits),
@@ -354,21 +370,27 @@ impl Channel {
         for bit in 0..bits {
             sampled |= sample(3 + 2 * u64::from(bit)) << bit;
         }
-        let parity_enabled = self.wr[4] & 1 != 0;
         let mut stop = 3 + 2 * u64::from(bits);
         let mut errors = 0;
-        if parity_enabled {
-            let parity = (sampled.count_ones() as u8 & 1) ^ sample(stop);
-            let expected = u8::from(self.wr[4] & 2 == 0);
-            if parity != expected {
+        let parity = if self.wr[4] & 1 != 0 {
+            let parity = sample(stop);
+            if parity != self.parity_bit(sampled) {
                 errors |= PARITY_ERROR;
             }
             stop += 2;
-        }
+            Some(parity)
+        } else {
+            None
+        };
         if sample(stop) == 0 {
             errors |= FRAMING_ERROR;
         }
-        (sampled, errors)
+        (receive_character(sampled, bits, parity), errors)
+    }
+
+    /// Compute the bit carried on the wire using the programmed parity sense.
+    fn parity_bit(&self, data: u8) -> u8 {
+        (data.count_ones() as u8 & 1) ^ u8::from(self.wr[4] & 2 == 0)
     }
 
     fn push_received(&mut self, mut byte: Received) {
@@ -385,6 +407,15 @@ impl Channel {
         }
         self.fifo.push_back(byte);
     }
+}
+
+/// The SIO keeps parity after short words and fills unused high bits with ones.
+fn receive_character(data: u8, bits: u8, parity: Option<u8>) -> u8 {
+    if bits == 8 {
+        return data;
+    }
+    let length = bits + u8::from(parity.is_some());
+    (data | (parity.unwrap_or(0) << bits)) | !bit_mask(length)
 }
 
 fn bit_mask(bits: u8) -> u8 {

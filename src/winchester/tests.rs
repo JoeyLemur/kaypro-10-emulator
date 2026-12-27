@@ -100,6 +100,32 @@ fn programmed_read_raises_drq_for_the_full_addressed_sector() {
 }
 
 #[test]
+fn a_failed_sector_lookup_retains_the_completed_implied_seek() {
+    for command in [0x20, 0x30] {
+        let mut controller = controller(vec![0; IMAGE_BYTES]);
+        let now = DIAGNOSTIC_EDGES;
+        controller.write_register(4, 200, now);
+        controller.write_register(3, SECTORS, now); // No such ID on the selected track.
+        controller.write_register(7, command, now);
+        if command == 0x30 {
+            for _ in 0..SECTOR_BYTES {
+                controller.write_register(0, 0xe5, now);
+            }
+        }
+        let now = advance_busy(&mut controller);
+        assert_eq!(controller.read_register(1, now), ERROR_ID_NOT_FOUND);
+        assert_eq!(controller.cylinder, 200);
+
+        controller.write_register(4, 201, now);
+        controller.write_register(3, 0, now);
+        controller.write_register(7, 0x20, now);
+        let next = advance_busy(&mut controller);
+        assert_eq!(next - now, Wd1002::step_rate(0) + SECTOR_EDGES);
+        assert_eq!(controller.status(), READY | STATUS_DRQ);
+    }
+}
+
+#[test]
 fn multiple_write_commits_each_full_sector_and_stops_at_the_missing_id() {
     let mut controller = controller(vec![0; IMAGE_BYTES]);
     let now = DIAGNOSTIC_EDGES;

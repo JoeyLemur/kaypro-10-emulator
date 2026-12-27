@@ -64,6 +64,64 @@ fn data_buffer_empty_precedes_the_end_of_transmission() {
 }
 
 #[test]
+fn short_received_words_keep_parity_and_fill_unused_bits() {
+    let mut serial = SerialPorts::new();
+    configure_keyboard(&mut serial);
+    write_register(&mut serial, KEYBOARD_CONTROL, 3, 1); // Five data bits.
+    write_register(&mut serial, KEYBOARD_CONTROL, 4, 0x47); // 5E1 at x16.
+
+    // Keyboard bit five falls in the SIO's parity slot, bit six in its stop slot.
+    for byte in [0x41, 0x61] {
+        serial.queue_receive(SerialPort::Keyboard, byte);
+    }
+    serial.tick(0);
+    serial.tick(KEYBOARD_FRAME_EDGES);
+    serial.write(KEYBOARD_CONTROL, 1);
+    assert_eq!(serial.read(KEYBOARD_CONTROL) & channel::PARITY_ERROR, 0x10);
+    assert_eq!(serial.read(KEYBOARD_DATA), 0xc1); // Zero parity bit is retained.
+    serial.write(KEYBOARD_CONTROL, 0x30);
+    serial.tick(2 * KEYBOARD_FRAME_EDGES);
+    serial.write(KEYBOARD_CONTROL, 1);
+    assert_eq!(serial.read(KEYBOARD_CONTROL) & channel::PARITY_ERROR, 0);
+    assert_eq!(serial.read(KEYBOARD_DATA), 0xe1);
+
+    // An external byte endpoint supplies valid parity using the same read format.
+    write_register(&mut serial, 0x06, 3, 0x41); // Seven data bits.
+    write_register(&mut serial, 0x06, 4, 0x47);
+    serial.write_baud(0, 7); // 1200 baud at x16.
+    serial.queue_receive(SerialPort::Modem, 0x03);
+    serial.tick(2 * KEYBOARD_FRAME_EDGES);
+    serial.tick(3 * KEYBOARD_FRAME_EDGES);
+    assert_eq!(serial.read(0x04), 0x03); // No unused bits with seven data bits and parity.
+    write_register(&mut serial, 0x06, 4, 0x44); // Seven data bits without parity.
+    serial.queue_receive(SerialPort::Modem, 0x03);
+    serial.tick(3 * KEYBOARD_FRAME_EDGES);
+    serial.tick(4 * KEYBOARD_FRAME_EDGES);
+    assert_eq!(serial.read(0x04), 0x83);
+}
+
+#[test]
+fn transmitter_five_or_less_mode_uses_the_word_length_marker() {
+    let mut serial = SerialPorts::new();
+    configure_keyboard(&mut serial);
+    write_register(&mut serial, KEYBOARD_CONTROL, 5, 0x08);
+    serial.write(KEYBOARD_DATA, 0xe3); // Two data bits, both set.
+    serial.tick(0);
+    let end = 4 * 16 * KEYBOARD_CLOCK.edges; // Start, two data bits, stop.
+    serial.tick(end - 1);
+    assert_eq!(serial.take_transmitted(SerialPort::Keyboard), None);
+    serial.tick(end);
+    assert_eq!(
+        serial.take_transmitted_frame(SerialPort::Keyboard),
+        Some(TransmittedFrame {
+            byte: 3,
+            start_edge: 0,
+            end_edge: end,
+        })
+    );
+}
+
+#[test]
 fn fifo_overrun_and_error_reset_follow_the_received_character() {
     let mut serial = SerialPorts::new();
     configure_keyboard(&mut serial);
@@ -130,6 +188,24 @@ fn higher_priority_sio_can_interrupt_before_lower_priority_reti() {
     assert_eq!(serial.read(KEYBOARD_DATA), 0x41);
     serial.reti();
     assert!(!serial.irq());
+}
+
+#[test]
+fn resetting_channel_a_releases_channel_b_interrupt_service() {
+    let mut serial = SerialPorts::new();
+    configure_keyboard(&mut serial);
+    write_register(&mut serial, KEYBOARD_CONTROL, 2, 0x40);
+    write_register(&mut serial, KEYBOARD_CONTROL, 1, 0x14);
+
+    serial.queue_receive(SerialPort::Keyboard, 0x41);
+    serial.tick(0);
+    serial.tick(KEYBOARD_FRAME_EDGES);
+    assert_eq!(serial.acknowledge(), 0x44);
+    assert!(!serial.irq());
+    serial.write(0x06, 0x18); // Software reset of channel A on the keyboard's SIO.
+    assert!(serial.irq());
+    assert_eq!(serial.acknowledge(), 0x44);
+    assert_eq!(serial.read(KEYBOARD_DATA), 0x41);
 }
 
 #[test]

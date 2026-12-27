@@ -43,20 +43,25 @@ the installed drive. The monitor uses `$A8–$AB` to select its four heads
 with 512-byte sectors. Reset discards incomplete transfers and keeps the
 mounted disk and committed guest writes. [WD1002 diagnostic codes](https://www.tiffe.de/Robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=23)
 
-Reads raise DRQ when the entire buffer is ready. Two Z80 `INIR`
-instructions drain a 512-byte sector. Writes and formats raise DRQ
-before accepting a full buffer and assert BUSY while applying the
-operation. Write Sector and Write Long accept the full buffer before
+Reads raise DRQ when the entire buffer is ready. The WD1002 requires
+the DMA command bit for a multiple-sector read. The Kaypro adapter
+performs programmed I/O and leaves both request lines disconnected
+from the CPU. Two Z80 `INIR` instructions drain a 512-byte sector.
+Writes and formats raise DRQ before accepting a full buffer and assert
+BUSY while applying the operation. Write Sector and Write Long accept the full buffer before
 reporting a missing or marked ID, including during a multiple-sector
 write. Multiple-sector commands advance the sector ID within the
 selected track and decrement the count. Zero represents 256 sectors.
 Format accepts 17 IDs for a 512-byte track or 32 IDs for a 256-byte
 track and applies the supplied good/bad block marks. `HDFMTN` uses both
 layouts during certification.
+[WD1002-05 DMA read and interrupt selection](https://bitsavers.org/pdf/westernDigital/WD100x/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=28)
 
 Diagnostics use a fixed one-second interval from the manual's
 one-to-two-second range. Seek uses the programmed step rate. Sector I/O
-uses a fixed 1 ms media interval plus any implied seek, and format uses
+uses a fixed 1 ms media interval plus any implied seek. The seek moves
+the head before the ID search, so a missing or marked sector on a valid
+cylinder leaves the head there for the next command. Format uses
 a nominal 3,600 RPM revolution. [WD1002 command and sector buffer model](https://www.tiffe.de/robotron/sonstiges/Winchester-HD/61-031050-0030_WD1002-05_HDO_OEM_Manual_Jul83.pdf#page=26)
 
 Long commands transfer a sector followed by its four ECC bytes. Read
