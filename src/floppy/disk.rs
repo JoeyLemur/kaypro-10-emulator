@@ -239,18 +239,12 @@ impl FloppyDisk {
     /// are write-protected and can be copied to a writable image.
     pub fn mount(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
-        // TeleDisk has no writer, including archives detected by signature.
-        let read_only = || {
-            Self::load(path).map(|mut disk| {
-                disk.read_only = true;
-                disk
-            })
-        };
+        // Skip the writable open for archives identified by extension.
         if path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("td0"))
         {
-            return read_only();
+            return Self::load(path);
         }
         let backing = match MountedImage::open(path) {
             Ok(backing) => backing,
@@ -260,15 +254,16 @@ impl FloppyDisk {
                     io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
                 ) =>
             {
-                return read_only();
+                return Self::load(path).map(|mut disk| {
+                    disk.read_only = true;
+                    disk
+                });
             }
             Err(error) => return Err(image_error(path, error)),
         };
         let mut disk =
             Self::load_file(path, &backing.file).map_err(|error| image_error(path, error))?;
-        if disk.format == ImageFormat::TeleDisk {
-            disk.read_only = true;
-        } else {
+        if !disk.read_only {
             disk.backing_raw = disk.format == ImageFormat::Raw;
             disk.backing = Some(backing);
         }
@@ -345,7 +340,7 @@ impl FloppyDisk {
         imd::read(bytes)
     }
 
-    /// Mount a TeleDisk image, preserving the physical order of its sector IDs.
+    /// Decode a write-protected TeleDisk image in physical sector order.
     pub fn from_td0(bytes: &[u8]) -> io::Result<Self> {
         td0::read(bytes)
     }
@@ -361,7 +356,7 @@ impl FloppyDisk {
             format,
             protected: false,
             changed: false,
-            read_only: false,
+            read_only: format == ImageFormat::TeleDisk,
             backing: None,
             backing_raw: false,
             changed_bytes: None,

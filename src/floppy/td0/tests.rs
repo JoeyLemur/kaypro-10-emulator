@@ -21,11 +21,20 @@ fn reads_advanced_compression_and_rejects_a_truncated_stream() {
 }
 
 #[test]
-fn mounted_teledisk_is_write_protected_and_a_saved_copy_is_writable() {
+fn teledisk_is_write_protected_and_a_saved_copy_is_writable() {
     let directory = tempfile::tempdir().unwrap();
     let archive = directory.path().join("archive.td0");
+    let extensionless = directory.path().join("archive");
     let copy = directory.path().join("copy.imd");
     std::fs::write(&archive, ADVANCED_IMAGE).unwrap();
+    std::fs::write(&extensionless, ADVANCED_IMAGE).unwrap();
+    assert!(
+        FloppyDisk::from_td0(ADVANCED_IMAGE)
+            .unwrap()
+            .write_protected()
+    );
+    assert!(FloppyDisk::load(&archive).unwrap().write_protected());
+    assert!(FloppyDisk::mount(&extensionless).unwrap().write_protected());
     let mut disk = FloppyDisk::mount(&archive).unwrap();
     assert!(disk.write_protected());
     disk.write_imd(std::fs::File::create(&copy).unwrap())
