@@ -45,6 +45,12 @@ Control-L for Left, Down, Up, and Right. In an open menu, use Up and Down to
 highlight an item, Return to select it, and Escape to close the menu.
 Close the window to quit. On macOS, Command-Q also quits.
 
+The keyboard plays a 625 Hz short or long bell when the corresponding
+serial frame completes. **Machine → Keyclick** toggles the 8 ms sound for
+keys sent to the guest. Keyclick starts on and the GUI saves your choice.
+The guest can also disable its keyboard's keyclick using serial commands.
+The bell still sounds with keyclick turned off. [Keyboard protocol and timings](serial-81-180.md#serial-model-and-host-input)
+
 Resize the window to scale the display. The status bar shows mounted media,
 disk reads and writes, and active printer captures. An idle amber drive
 indicator means the disk has changes waiting to be written to its image.

@@ -64,6 +64,15 @@ impl Menu {
             Self::Machine => vec![
                 item("Boot ROM…", Monitor, status.boot_rom),
                 item("Character ROM…", Character, status.character_rom),
+                item(
+                    if status.keyclick {
+                        "Keyclick: On"
+                    } else {
+                        "Keyclick: Off"
+                    },
+                    ToggleKeyclick,
+                    None,
+                ),
             ],
             Self::Floppy => vec![
                 item("Mount image…", MountFloppy, status.floppy),

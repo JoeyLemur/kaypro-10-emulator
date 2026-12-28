@@ -87,8 +87,23 @@ five-or-less mode, a leading-one marker in the written byte selects
 the number of data bits sent.
 [Zilog Z80 CPU Peripherals, WR0 and WR3–WR5](https://computers.baffa.tec.br/pages/datasheet/zilog_z80_family.pdf#page=295)
 
-Synchronous protocols, hardware DMA and WAIT/READY, and the keyboard's
-internal key scanning and sound are outside the byte-level model.
+Synchronous protocols, hardware DMA and WAIT/READY, and keyboard matrix
+scanning are outside the byte-level model. The SDL keyboard endpoint sounds
+the bell after a serial frame completes. The stock 81-302 and 81-478 monitor
+ROMs translate console BEL (`$07`) to the long-bell command (`$04`).
+[Kaypro 10 console control codes](https://retronik.silicium.org/DOCUMENTS/Info/Kaypro/NLS%20Kaypro%2010%20User%20Guide%20%28NLS%201983.05%29.pdf#page=93)
+
+| Sound | Enable keyclick | Disable keyclick | Duration |
+| --- | --- | --- | --- |
+| Short bell | `$02` | `$0A` | 80 ms |
+| Long bell | `$04` | `$0C` | 204.8 ms |
+| Keyclick setting only | `$00` | `$08` | |
+
+Both bells and the 8 ms keyclick use the same nominal 625 Hz square wave.
+Playback timing was measured by running the archived `3-Z0300-08049.bin`
+keyboard ROM at 6 MHz in MAME and counting 100, 256, and 10 half-cycles,
+respectively, at 0.8 ms each. SDL synthesizes the tones from these timings.
+[Kaypro keyboard command table](https://www.jaysage.org/tcj/tcj_71_OCR.pdf#page=40) · [Archived keyboard firmware](https://www.bitsavers.org/pdf/kaypro/firmware/keyboard/) · [MAME keyboard implementation](https://github.com/mamedev/mame/blob/master/src/devices/bus/keytronic/kay_kbd.cpp)
 
 Frontend code can queue input with
 `machine.serial_mut().queue_receive(SerialPort::Keyboard, byte)` and collect

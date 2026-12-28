@@ -23,6 +23,7 @@ use kaypro_10_emulator::winchester::WinchesterDisk;
 use super::{
     DiskActivity,
     capture::{CaptureMode, PrinterCapture, PrinterPort},
+    keyboard_sound::KeyboardSound,
     modem::{ModemMode, VirtualModem},
     preferences::Preferences,
     sdl_error,
@@ -36,6 +37,7 @@ pub(super) struct Session<'a> {
     pub(super) activity: DiskActivity,
     input: BootInput<'a>,
     captures: [Option<PrinterCapture>; PrinterPort::ALL.len()],
+    keyboard_sound: KeyboardSound,
     modem: VirtualModem,
     preferences: Preferences,
     pending_disk: Option<WinchesterDisk>,
@@ -51,6 +53,7 @@ pub(super) struct Session<'a> {
 pub(super) struct ControlStatus<'a> {
     pub(super) boot_rom: Option<&'a Path>,
     pub(super) character_rom: Option<&'a Path>,
+    pub(super) keyclick: bool,
     pub(super) floppy: Option<&'a Path>,
     pub(super) winchester: Option<&'a Path>,
     pub(super) floppy_mounted: bool,
@@ -70,6 +73,7 @@ impl<'a> Session<'a> {
         ControlStatus {
             boot_rom: self.monitor.as_ref().map(|(path, _)| path.as_path()),
             character_rom: self.character.as_ref().map(|(path, _)| path.as_path()),
+            keyclick: self.preferences.selections.keyclick,
             floppy: self.floppy_path.as_deref(),
             winchester: self.winchester_path.as_deref(),
             floppy_mounted: self
@@ -123,6 +127,7 @@ impl<'a> Session<'a> {
             activity: DiskActivity::default(),
             input: options.boot_input()?,
             captures: [None, None],
+            keyboard_sound: KeyboardSound::default(),
             modem: VirtualModem::new(saved.modem),
             preferences,
             pending_disk,
@@ -137,7 +142,23 @@ impl<'a> Session<'a> {
         Ok(session)
     }
 
-    /// Advance the board and service the host printer and modem endpoints.
+    pub(super) fn open_keyboard_audio(&mut self, sdl: &sdl3::Sdl) {
+        if let Err(error) = self.keyboard_sound.open(sdl) {
+            eprintln!("Could not open keyboard audio: {error}");
+        }
+    }
+
+    pub(super) fn queue_keyboard(&mut self, byte: u8) {
+        if let Some(machine) = &mut self.machine {
+            machine
+                .serial_mut()
+                .queue_receive(SerialPort::Keyboard, byte);
+            self.keyboard_sound
+                .keypress(self.preferences.selections.keyclick);
+        }
+    }
+
+    /// Advance the board and service its host peripheral endpoints.
     pub(super) fn advance(&mut self, edges: u128) -> io::Result<()> {
         if let Some(machine) = &mut self.machine {
             if self.disk_write_failed {
@@ -152,6 +173,7 @@ impl<'a> Session<'a> {
                     self.activity.observe(transfer);
                 }
             }
+            self.keyboard_sound.service(machine.serial_mut());
             let parallel = PrinterCapture::feed(
                 &mut self.captures[PrinterPort::Parallel as usize],
                 machine.drain_parallel_output(),
@@ -249,10 +271,10 @@ impl<'a> Session<'a> {
                     .input
                     .new_machine(RomImages::from_parts(monitor.clone(), *character));
                 VirtualModem::limit_transmit_queue(machine.serial_mut());
-                // These connectors have no SDL consumer. Keep the frame counts.
-                for port in [SerialPort::Keyboard, SerialPort::Expansion] {
-                    machine.serial_mut().set_transmit_queue_limit(port, Some(0));
-                }
+                // Expansion has no SDL consumer. Keep the frame counts.
+                machine
+                    .serial_mut()
+                    .set_transmit_queue_limit(SerialPort::Expansion, Some(0));
                 // The virtual printer stays ready whether output is captured or dropped.
                 machine.set_parallel_printer_ready(true);
                 machine
@@ -746,6 +768,7 @@ pub(super) fn retry_winchester_export(window: &Window, error: io::Error) -> Expo
 pub(super) enum Action {
     Monitor,
     Character,
+    ToggleKeyclick,
     MountFloppy,
     Eject,
     SaveFloppy,
@@ -777,6 +800,12 @@ impl Action {
         let result = match self {
             Self::Monitor => Picker::open(window, FileChoice::Monitor).map(Some),
             Self::Character => Picker::open(window, FileChoice::Character).map(Some),
+            Self::ToggleKeyclick => {
+                session
+                    .preferences
+                    .update(|saved| saved.keyclick = !saved.keyclick);
+                Ok(None)
+            }
             Self::MountFloppy => {
                 Picker::open(window, FileChoice::Floppy { create: false }).map(Some)
             }

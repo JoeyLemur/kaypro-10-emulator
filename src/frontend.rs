@@ -3,6 +3,7 @@
 mod capture;
 mod chrome;
 mod controls;
+mod keyboard_sound;
 mod modem;
 mod preferences;
 mod text;
@@ -20,7 +21,6 @@ use sdl3::render::{BlendMode, Canvas, FRect, ScaleMode, Texture, TextureCreator,
 use sdl3::video::{Window, WindowContext};
 
 use kaypro_10_emulator::machine::{BusDevice, BusOperation, BusTransfer, Kaypro10};
-use kaypro_10_emulator::serial::SerialPort;
 use kaypro_10_emulator::video::Video;
 
 use crate::Options;
@@ -68,7 +68,8 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         Ok(directory) => Preferences::load(directory.join("settings.json"), &mut notices),
         Err(error) => Preferences::without_storage(error, &mut notices),
     };
-    let session = Session::new(options, preferences, &mut notices)?;
+    let mut session = Session::new(options, preferences, &mut notices)?;
+    session.open_keyboard_audio(&sdl);
     let mut window = video
         .window("Kaypro 10", 1040, 700)
         .position_centered()
@@ -211,11 +212,7 @@ fn run_frames(
                     }
                 }
                 _ if chrome.menu_open() => {}
-                _ => {
-                    if let Some(machine) = &mut session.machine {
-                        forward_keyboard(machine, event);
-                    }
-                }
+                _ => forward_keyboard(session, event),
             }
         }
         if let Some(panel) = picker.take() {
@@ -300,12 +297,11 @@ fn close_requested(event: &Event) -> bool {
 }
 
 /// Dispatch printable host text and control keys without a second console path.
-fn forward_keyboard(machine: &mut Kaypro10, event: Event) {
-    let serial = machine.serial_mut();
+fn forward_keyboard(session: &mut Session<'_>, event: Event) {
     match event {
         Event::TextInput { text, .. } => {
             for byte in text.bytes().filter(|byte| (b' '..=b'~').contains(byte)) {
-                serial.queue_receive(SerialPort::Keyboard, byte);
+                session.queue_keyboard(byte);
             }
         }
         Event::KeyDown {
@@ -314,7 +310,7 @@ fn forward_keyboard(machine: &mut Kaypro10, event: Event) {
             ..
         } => {
             if let Some(byte) = terminal_key(key, keymod) {
-                serial.queue_receive(SerialPort::Keyboard, byte);
+                session.queue_keyboard(byte);
             }
         }
         _ => {}

@@ -11,15 +11,28 @@ use super::modem::ModemMode;
 
 const LEGACY_ORGANIZATION: &str = "Kayproemu";
 
-/// Persist host paths and the modem protocol selection.
-#[derive(Clone, Default, Deserialize, Serialize)]
+/// Persist host paths and peripheral selections.
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Selections {
     pub(super) boot_rom: Option<PathBuf>,
     pub(super) character_rom: Option<PathBuf>,
     pub(super) winchester: Option<PathBuf>,
+    pub(super) keyclick: bool,
     #[serde(skip_serializing_if = "ModemMode::is_off")]
     pub(super) modem: ModemMode,
+}
+
+impl Default for Selections {
+    fn default() -> Self {
+        Self {
+            boot_rom: None,
+            character_rom: None,
+            winchester: None,
+            keyclick: true,
+            modem: ModemMode::default(),
+        }
+    }
 }
 
 pub(super) struct Preferences {
@@ -121,9 +134,12 @@ mod tests {
             boot_rom: Some(legacy.join("81-302.u42")),
             character_rom: Some(legacy.join("81-187.u31")),
             winchester: Some(legacy.join("CPM-2.2H.hd")),
+            keyclick: true,
             modem: ModemMode::Telnet,
         };
-        let original = serde_json::to_vec(&saved).unwrap();
+        let mut legacy_settings = serde_json::to_value(&saved).unwrap();
+        legacy_settings.as_object_mut().unwrap().remove("keyclick");
+        let original = serde_json::to_vec(&legacy_settings).unwrap();
         std::fs::write(legacy.join("settings.json"), &original).unwrap();
 
         let mut notices = Vec::new();
@@ -132,14 +148,19 @@ mod tests {
         assert_eq!(preferences.selections.boot_rom, saved.boot_rom);
         assert_eq!(preferences.selections.character_rom, saved.character_rom);
         assert_eq!(preferences.selections.winchester, saved.winchester);
+        assert!(preferences.selections.keyclick);
         assert!(preferences.selections.modem == ModemMode::Telnet);
 
-        preferences.update(|selections| selections.winchester = None);
+        preferences.update(|selections| {
+            selections.winchester = None;
+            selections.keyclick = false;
+        });
         assert!(preferences.take_warnings().is_empty());
         let reopened = Preferences::load(current.join("settings.json"), &mut notices);
         assert!(notices.is_empty());
         assert_eq!(reopened.selections.boot_rom, saved.boot_rom);
         assert_eq!(reopened.selections.winchester, None);
+        assert!(!reopened.selections.keyclick);
         assert_eq!(
             std::fs::read(legacy.join("settings.json")).unwrap(),
             original
