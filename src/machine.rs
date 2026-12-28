@@ -1,6 +1,8 @@
 //! CPU bus and devices of the original and Universal Kaypro 10 boards.
 
 use std::collections::VecDeque;
+use std::io;
+use std::path::Path;
 
 use crate::cpu::{CpuInputs, CpuOutputs, Z80a};
 use crate::floppy::{FloppyDisk, Wd1793};
@@ -254,6 +256,21 @@ impl Kaypro10 {
         self.floppy.mark_disk_saved();
     }
 
+    /// Switch the mounted floppy's write-back destination to an exported copy.
+    pub fn use_saved_floppy(&mut self, path: &Path, raw: bool) -> io::Result<()> {
+        self.floppy
+            .disk_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No mounted floppy"))?
+            .use_saved_image(path, raw)
+    }
+
+    /// Flush completed floppy writes to the mounted host file.
+    pub fn flush_floppy_image(&mut self) -> io::Result<()> {
+        self.floppy
+            .disk_mut()
+            .map_or(Ok(()), FloppyDisk::flush_image)
+    }
+
     /// Inspect the controller's registers, request lines, and mounted disk.
     #[must_use]
     pub fn floppy(&self) -> &Wd1793 {
@@ -268,6 +285,26 @@ impl Kaypro10 {
     /// Acknowledge a successful host save of the mounted Winchester.
     pub fn mark_hard_disk_saved(&mut self) {
         self.winchester.mark_disk_saved();
+    }
+
+    /// Switch the mounted Winchester's write-back destination to an exported copy.
+    pub fn use_saved_hard_disk(&mut self, path: &Path) -> io::Result<()> {
+        self.winchester
+            .disk_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No mounted Winchester"))?
+            .use_saved_image(path)
+    }
+
+    /// Flush completed Winchester writes to the mounted host file.
+    pub fn flush_hard_disk_image(&mut self) -> io::Result<()> {
+        self.winchester
+            .disk_mut()
+            .map_or(Ok(()), WinchesterDisk::flush_image)
+    }
+
+    /// Flush both drives, attempting each even if the other fails.
+    pub fn flush_disk_images(&mut self) -> io::Result<()> {
+        self.flush_floppy_image().and(self.flush_hard_disk_image())
     }
 
     /// Inspect the Winchester controller and mounted disk.

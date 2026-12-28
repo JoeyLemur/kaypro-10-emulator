@@ -10,3 +10,5 @@ pub mod rom;
 pub mod serial;
 pub mod video;
 pub mod winchester;
+
+mod mounted_image;

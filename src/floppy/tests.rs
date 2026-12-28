@@ -365,9 +365,12 @@ fn rejects_extra_or_invalid_format_ids_without_mutating_the_disk() {
 }
 
 #[test]
-fn formatted_interleave_survives_imd_export_and_remount() {
+fn formatted_interleave_writes_back_as_imd_and_survives_remount() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("floppy.img");
+    std::fs::write(&path, vec![0; IMAGE_BYTES]).unwrap();
     let mut fdc = controller();
-    fdc.insert_disk(FloppyDisk::from_bytes(vec![0; IMAGE_BYTES]).unwrap());
+    fdc.insert_disk(FloppyDisk::mount(&path).unwrap());
     let order = [0, 5, 1, 6, 2, 7, 3, 8, 4, 9];
     let mut format = vec![0x4e; 128];
     for ordinal in order {
@@ -393,7 +396,9 @@ fn formatted_interleave_survives_imd_export_and_remount() {
     assert!(disk.write_raw(std::io::sink()).is_err());
     let mut image = Vec::new();
     disk.write_imd(&mut image).unwrap();
-    let remounted = FloppyDisk::from_imd(&image).unwrap();
+    fdc.disk_mut().unwrap().flush_image().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), image);
+    let remounted = FloppyDisk::load(&path).unwrap();
     let actual: Vec<_> = remounted
         .track(0, 0)
         .unwrap()
@@ -402,6 +407,18 @@ fn formatted_interleave_survives_imd_export_and_remount() {
         .map(|s| s.id.number)
         .collect();
     assert_eq!(actual, order);
+    assert!(remounted.can_format(0, 0));
+
+    let disk = fdc.disk_mut().unwrap();
+    disk.write_sector(0, 0, 1, &[0x42; SECTOR_BYTES], true);
+    disk.flush_image().unwrap();
+    let reopened = FloppyDisk::load(&path).unwrap();
+    let sector = reopened.track(0, 0).unwrap().sector(1);
+    assert_eq!(reopened.payload(sector), &[0x42; SECTOR_BYTES]);
+    assert!(matches!(
+        sector.data,
+        SectorData::Available { deleted: true, .. }
+    ));
 }
 
 #[test]

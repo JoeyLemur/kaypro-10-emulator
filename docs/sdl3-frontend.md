@@ -47,17 +47,17 @@ Close the window to quit. On macOS, Command-Q also quits.
 
 Resize the window to scale the display. The status bar shows mounted media,
 disk reads and writes, and active printer captures. An idle amber drive
-indicator means the disk has unsaved changes.
+indicator means the disk has changes waiting to be written to its image.
 
 If the default renderer fails at startup or during a session, the frontend
-tries SDL's software renderer. If that also fails, emulation pauses and the
-save and quit dialogs remain available.
+tries SDL's software renderer. If that also fails, emulation pauses and
+the window can still close.
 
 ## Mount or create a disk
 
 | Task | Choose |
 | --- | --- |
-| Insert a floppy | **Floppy → Mount image…**. Accepts 400 KiB raw Kaypro images, ImageDisk (`.imd`), and TeleDisk (`.td0`). |
+| Insert a floppy | **Floppy → Mount image…**. Accepts 400 KiB raw Kaypro and ImageDisk (`.imd`) images, and write-protected TeleDisk (`.td0`) archives. |
 | Remove a floppy | **Floppy → Eject**. |
 | Create a floppy | **Floppy → New blank image…**. Creates and mounts a 400 KiB CP/M data disk. |
 | Replace the Winchester | **Winchester → Select image…**. Accepts 10,653,696-byte raw Kaypro images and emulator exports with sector metadata. Click **Apply reset** to mount the selection in a running machine. |
@@ -69,25 +69,24 @@ floppy. **Reset** preserves guest RAM. **Apply reset** applies a staged ROM
 or Winchester change and clears RAM.
 [Floppy formats](floppy-81-180.md#supported-disk-images) · [Create images from the command line](../USAGE.md#create-blank-disk-images)
 
-## Save and quit
+## Disk writes and copies
 
-CP/M writes to the disk copies in memory. Choose **Save as…** from the
-drive’s menu and give it a new filename to keep the changes. The mounted
-disk stays available. The saved Winchester retains sector metadata and
-becomes the startup image. Save any Winchester changes before selecting
-a replacement. Saving supersedes any staged Winchester selection, and
-applying a replacement over unsaved writes requires confirmation.
+The emulator writes completed guest disk changes back to the mounted files
+during emulation. You can eject a floppy, apply a different Winchester, or
+quit without saving it separately. If a host write fails, emulation pauses
+and retries. **Save as…** can switch the drive to a new file while retaining
+the guest's changes.
 
-For a floppy, use `.img`, `.raw`, or `.dsk` for standard Kaypro geometry
-with ascending sector IDs and normal data marks. Use `.imd` to save a
-TeleDisk image or to preserve track details such as custom interleave and
-deleted sector marks. The save panel suggests an extension.
+Use **Save as…** from the drive menu to make and mount a copy. A Winchester
+copy retains sector metadata and becomes the startup image, superseding
+any staged Winchester selection. For a floppy copy, use `.img`, `.raw`, or
+`.dsk` for standard raw Kaypro media. Use `.imd` to make a writable copy of
+a TeleDisk archive or keep track details such as custom interleave and
+deleted sector marks.
 
-If you eject or replace a modified floppy, the GUI offers to save, discard,
-or cancel. When you quit with unsaved disk changes, choose **Save As and
-Quit**, **Discard and Quit**, or **Cancel**. With changes on both drives,
-the floppy save panel opens first. Canceling a save panel or encountering
-a save error keeps the session open.
+A raw floppy stays raw while it fits that format. If a guest write adds a
+deleted sector mark or changes interleave, the emulator writes ImageDisk
+data at the mounted path so it can reopen the image with those details.
 
 For a one-time Winchester export on quit, launch with
 `--save-hard-disk NEWFILE`. The GUI keeps the existing startup selection.

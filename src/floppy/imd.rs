@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Write};
 
-use super::disk::{Encoding, FloppyDisk, Sector, SectorData, SectorId, Track, invalid_image};
+use super::disk::{
+    Encoding, FloppyDisk, ImageFormat, Sector, SectorData, SectorId, Track, invalid_image,
+};
 
 /// Export controller-visible tracks using the Kaypro's 250 kbps modes.
 pub(super) fn write(
@@ -118,7 +120,11 @@ pub(super) fn read(mut input: impl BufRead) -> io::Result<FloppyDisk> {
     if tracks.is_empty() {
         return Err(invalid_image("ImageDisk image contains no tracks"));
     }
-    Ok(FloppyDisk::from_tracks(bytes, tracks))
+    Ok(FloppyDisk::from_tracks(
+        bytes,
+        tracks,
+        ImageFormat::ImageDisk,
+    ))
 }
 
 fn skip_comment(input: &mut impl BufRead) -> io::Result<()> {

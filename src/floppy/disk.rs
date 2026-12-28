@@ -6,6 +6,8 @@ use std::io::{self, BufReader, Read, Write};
 use std::ops::Range;
 use std::path::Path;
 
+use crate::mounted_image::{MountedImage, image_error};
+
 use super::{imd, td0};
 
 pub(super) const CYLINDERS: u8 = 40;
@@ -205,26 +207,75 @@ impl Track {
 }
 
 /// A mounted sector image, with track order and address fields available to the controller.
-///
-/// Raw Kaypro, ImageDisk, and TeleDisk media can be read and written in memory.
 pub struct FloppyDisk {
     bytes: Vec<u8>,
     tracks: BTreeMap<(u8, u8), Track>,
-    raw: bool,
+    format: ImageFormat,
     protected: bool,
     changed: bool,
+    read_only: bool,
+    backing: Option<MountedImage>,
+    backing_raw: bool,
+    changed_bytes: Option<Range<usize>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ImageFormat {
+    Raw,
+    ImageDisk,
+    TeleDisk,
 }
 
 impl FloppyDisk {
-    /// Load a raw Kaypro, ImageDisk, or TeleDisk image without opening it for writing.
+    /// Load a raw Kaypro, ImageDisk, or TeleDisk image into memory.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
-        Self::load_file(path)
-            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+        File::open(path)
+            .and_then(|file| Self::load_file(path, &file))
+            .map_err(|error| image_error(path, error))
     }
 
-    fn load_file(path: &Path) -> io::Result<Self> {
-        let file = File::open(path)?;
+    /// Mount a host image for write-back. TeleDisk and read-only host images
+    /// are write-protected and can be copied to a writable image.
+    pub fn mount(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = path.as_ref();
+        // TeleDisk has no writer, including archives detected by signature.
+        let read_only = || {
+            Self::load(path).map(|mut disk| {
+                disk.read_only = true;
+                disk
+            })
+        };
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("td0"))
+        {
+            return read_only();
+        }
+        let backing = match MountedImage::open(path) {
+            Ok(backing) => backing,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
+                return read_only();
+            }
+            Err(error) => return Err(image_error(path, error)),
+        };
+        let mut disk =
+            Self::load_file(path, &backing.file).map_err(|error| image_error(path, error))?;
+        if disk.format == ImageFormat::TeleDisk {
+            disk.read_only = true;
+        } else {
+            disk.backing_raw = disk.format == ImageFormat::Raw;
+            disk.backing = Some(backing);
+        }
+        Ok(disk)
+    }
+
+    fn load_file(path: &Path, file: &File) -> io::Result<Self> {
         let length = file.metadata()?.len();
         let mut input = BufReader::new(file);
         let imd_extension = path
@@ -286,13 +337,7 @@ impl FloppyDisk {
                 tracks.insert((cylinder, head), Track::new(Encoding::Mfm, sectors)?);
             }
         }
-        Ok(Self {
-            bytes,
-            tracks,
-            raw: true,
-            protected: false,
-            changed: false,
-        })
+        Ok(Self::from_tracks(bytes, tracks, ImageFormat::Raw))
     }
 
     /// Mount an ImageDisk image, preserving its recorded sector IDs and order.
@@ -305,13 +350,21 @@ impl FloppyDisk {
         td0::read(bytes)
     }
 
-    pub(super) fn from_tracks(bytes: Vec<u8>, tracks: BTreeMap<(u8, u8), Track>) -> Self {
+    pub(super) fn from_tracks(
+        bytes: Vec<u8>,
+        tracks: BTreeMap<(u8, u8), Track>,
+        format: ImageFormat,
+    ) -> Self {
         Self {
             bytes,
             tracks,
-            raw: false,
+            format,
             protected: false,
             changed: false,
+            read_only: false,
+            backing: None,
+            backing_raw: false,
+            changed_bytes: None,
         }
     }
 
@@ -334,6 +387,46 @@ impl FloppyDisk {
     /// Acknowledge a successful save without changing the mounted disk layout.
     pub(super) fn mark_saved(&mut self) {
         self.changed = false;
+        self.changed_bytes = None;
+    }
+
+    /// Use an already exported file for subsequent writes to this disk.
+    pub fn use_saved_image(&mut self, path: &Path, raw: bool) -> io::Result<()> {
+        self.backing = Some(MountedImage::open(path).map_err(|error| image_error(path, error))?);
+        self.backing_raw = raw;
+        self.read_only = false;
+        self.mark_saved();
+        Ok(())
+    }
+
+    pub(crate) fn flush_image(&mut self) -> io::Result<()> {
+        let Some(backing) = &self.backing else {
+            return Ok(());
+        };
+        if !self.changed {
+            return Ok(());
+        }
+        if self.backing_raw && self.can_write_raw() {
+            let backing = self.backing.as_mut().unwrap();
+            if let Some(range) = &self.changed_bytes {
+                backing
+                    .write_at(range.start, &self.bytes[range.clone()])
+                    .and_then(|()| backing.file.sync_data())
+                    .map_err(|error| image_error(backing.path(), error))?;
+            }
+        } else {
+            let file = backing
+                .rewrite(|file| {
+                    let mut output = io::BufWriter::new(file);
+                    self.write_imd(&mut output)?;
+                    output.flush()
+                })
+                .map_err(|error| image_error(backing.path(), error))?;
+            self.backing.as_mut().unwrap().file = file;
+            self.backing_raw = false;
+        }
+        self.mark_saved();
+        Ok(())
     }
 
     /// Test whether the raw layout can retain the disk's current order and marks.
@@ -343,7 +436,7 @@ impl FloppyDisk {
             deleted: false,
             bad_crc: false,
         };
-        self.raw
+        self.format == ImageFormat::Raw
             && self.tracks.iter().all(|(&(cylinder, head), track)| {
                 track.sectors().iter().enumerate().all(|(ordinal, sector)| {
                     sector.id == raw_id(cylinder, head, ordinal as u8) && sector.data == normal_data
@@ -375,7 +468,7 @@ impl FloppyDisk {
     /// Return whether the emulated write-protect tab is set.
     #[must_use]
     pub fn write_protected(&self) -> bool {
-        self.protected
+        self.protected || self.read_only
     }
 
     pub(super) fn track(&self, cylinder: u8, head: u8) -> Option<&Track> {
@@ -396,12 +489,18 @@ impl FloppyDisk {
         deleted: bool,
     ) {
         let sector = &mut self.tracks.get_mut(&(cylinder, head)).unwrap().sectors[ordinal];
-        let bytes = &mut self.bytes[sector.range()];
+        let range = sector.range();
+        let bytes = &mut self.bytes[range.clone()];
         let data = SectorData::Available {
             deleted,
             bad_crc: false,
         };
         self.changed |= bytes != payload || sector.data != data;
+        if bytes != payload {
+            let changed = self.changed_bytes.get_or_insert(range.clone());
+            changed.start = changed.start.min(range.start);
+            changed.end = changed.end.max(range.end);
+        }
         bytes.copy_from_slice(payload);
         sector.data = data;
     }
@@ -436,9 +535,19 @@ impl FloppyDisk {
         bytes
     }
 
-    /// Write Track currently accepts complete formats in the raw Kaypro geometry.
-    pub(super) fn can_format(&self, cylinder: u8) -> bool {
-        self.raw && cylinder < CYLINDERS
+    /// Write Track accepts the stock Kaypro ID set, in any interleave.
+    pub(super) fn can_format(&self, cylinder: u8, head: u8) -> bool {
+        cylinder < CYLINDERS
+            && self.track(cylinder, head).is_some_and(|track| {
+                track.encoding == Encoding::Mfm
+                    && track.sectors.len() == usize::from(SECTORS)
+                    && (0..SECTORS).all(|ordinal| {
+                        track
+                            .sectors
+                            .iter()
+                            .any(|sector| sector.id == raw_id(cylinder, head, ordinal))
+                    })
+            })
     }
 
     /// Import a complete raw format operation atomically.

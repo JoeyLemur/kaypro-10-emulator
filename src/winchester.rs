@@ -170,6 +170,10 @@ impl Wd1002 {
         self.disk.as_ref()
     }
 
+    pub(crate) fn disk_mut(&mut self) -> Option<&mut WinchesterDisk> {
+        self.disk.as_mut()
+    }
+
     /// Acknowledge a host save without disturbing a guest disk command.
     pub(crate) fn mark_disk_saved(&mut self) {
         if let Some(disk) = &mut self.disk {

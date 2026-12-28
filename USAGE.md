@@ -57,9 +57,9 @@ the default command-line release. [Command-line build instructions](BUILD.md#com
    for `81-302.u42` or CP/M 2.2u1 for `81-478.u42`.
 3. Leave the floppy drive empty and click **Start** to boot to `A0>`.
 
-The GUI remembers your ROM and Winchester selections. To keep disk changes,
-choose **Save as…** from the drive menu and give the image a new filename.
-[Save and quit](docs/sdl3-frontend.md#save-and-quit)
+The GUI remembers your ROM and Winchester selections. Guest writes update
+the mounted image during emulation. Choose **Save as…** from the drive
+menu to make and mount a copy. [Disk writes and copies](docs/sdl3-frontend.md#disk-writes-and-copies)
 
 ## Create blank disk images
 
@@ -122,6 +122,10 @@ Winchester image. The WD1002-HDO serves the monitor through the buffered
 task file at ports `$80–$87`. The Winchester notes include the raw geometry and a
 reproducible monitor run with a synthetic disk.
 [Winchester notes](docs/winchester-81-180.md) · [Winchester initialization trace](docs/traces/81-302-winchester.csv)
+
+Headless runs update writable mounted images during emulation. Use a copy
+of any image you want to keep as a baseline. TeleDisk floppies are
+write-protected. `--save-hard-disk NEWFILE` exports an additional copy.
 
 The two Z80 SIOs provide asynchronous serial I/O and the J5 keyboard
 interface. Use `--keyboard-byte HEX` to queue a keyboard byte in a headless

@@ -46,7 +46,7 @@ command waiting for media.
 
 | Format | Layout |
 | --- | --- |
-| TeleDisk (`.td0`, case-insensitive) | Single-volume normal (`TD`) and 2.x advanced (`td`) images. The loader preserves FM/MFM track density, physical sector order, cylinder/head IDs, and unavailable, deleted, and bad-CRC flags. |
+| TeleDisk (`.td0`, case-insensitive) | Write-protected single-volume normal (`TD`) and 2.x advanced (`td`) images. The loader preserves FM/MFM track density, physical sector order, cylinder/head IDs, and unavailable, deleted, and bad-CRC flags. |
 | ImageDisk (`.imd`, case-insensitive) | Single- or double-sided images. The loader preserves track density, sector order, mapped cylinder and head IDs, and sector sizes from 128 to 1,024 bytes. It decodes literal and fill-compressed sectors and retains unavailable, deleted, and bad-CRC flags. |
 | Raw Kaypro MFM | Exactly 409,600 bytes. Store ten 512-byte sectors per head across 40 cylinders and two heads in cylinder, head, then ascending sector-ID order. Head 0 uses IDs 0–9 and head 1 uses IDs 10–19. The on-disk ID side byte is zero on both heads. |
 
@@ -55,8 +55,7 @@ the original raw layout and requires ascending sector IDs and normal data
 marks on every track.
 ImageDisk output keeps the emulated FM/MFM density, rotational sector order,
 mapped IDs, sizes, and unavailable, deleted, and bad-CRC flags. Use `.imd`
-when saving a mounted TeleDisk image or a raw disk formatted with custom
-interleave. [Saving from the GUI](sdl3-frontend.md#save-and-quit)
+to make a writable copy of a TeleDisk image. [Disk writes and copies](sdl3-frontend.md#disk-writes-and-copies)
 
 ImageDisk modes 2 and 5 use the drive's 250 kbps reference rate. Modes
 1 and 4 use the same byte timing, as for a 300 kbps capture of 250 kbps
@@ -90,14 +89,14 @@ index and address marks and approximate the gaps between sectors.
 The command model covers Type I positioning and verification, single and
 multiple Read/Write Sector, Read Address, Read Track, and Force
 Interrupt. Read Track streams the generated layout. Write Track decodes
-the MFM format tokens and commits a complete track on raw media if the
-result fits the raw Kaypro geometry. Each of the ten expected sector IDs
+the MFM format tokens and commits a complete track on media with stock
+Kaypro track geometry. Each of the ten expected sector IDs
 must occur once and have a complete data field. A malformed or unmatched
 ID reports Write Fault and leaves the mounted track intact. A successful
 format retains sector ID order for subsequent reads and generates standard
-gaps. Sector writes, deleted-data marks, and changes in interleave update
-the mounted copy in memory. The CLI opens the input image read-only and
-discards changes on exit.
+gaps. The GUI and CLI write changes back to the mounted image during
+emulation. A raw floppy that acquires a deleted-data mark or custom
+interleave is rewritten as ImageDisk at the same path.
 
 ## Monitor boot verification
 

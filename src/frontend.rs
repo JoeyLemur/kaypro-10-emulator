@@ -26,7 +26,7 @@ use kaypro_10_emulator::video::Video;
 use crate::Options;
 use crate::image_files::export_winchester;
 use chrome::Chrome;
-use controls::{ExportRecovery, Picker, PickerStatus, QuitAction, Session};
+use controls::{ExportRecovery, Picker, PickerStatus, Session};
 use preferences::Preferences;
 use text::Text;
 
@@ -106,7 +106,7 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         Err(error) => error,
     };
     let message = io::Error::other(format!(
-        "Display failed. The emulator is paused. You can save unsaved disk changes before quitting. If you cancel, close the window again to retry.\n\n{error}\nSoftware renderer: {fallback_error}"
+        "Display failed. The emulator is paused.\n\n{error}\nSoftware renderer: {fallback_error}"
     ));
     run_frames(&window, &mut events, &mut state, None, Some(message))
 }
@@ -218,37 +218,35 @@ fn run_frames(
                 }
             }
         }
-        let mut quit_approved = false;
-        if wants_quit {
-            match controls::request_quit(session, window, auto_export.is_some()) {
-                Ok(QuitAction::Close) => quit_approved = true,
-                Ok(QuitAction::Stay) => {}
-                Ok(QuitAction::Save(panel)) => *picker = Some(panel),
-                Err(error) => controls::report_error(window, error),
-            }
-        }
         if let Some(panel) = picker.take() {
             match panel.complete(session, window) {
                 PickerStatus::Active(panel) => *picker = Some(panel),
                 PickerStatus::Finished => {}
-                PickerStatus::Quit => quit_approved = true,
                 PickerStatus::QuitAfterWinchesterSave => {
                     *auto_export = None;
-                    quit_approved = true;
+                    wants_quit = true;
                 }
             }
         }
-        if quit_approved {
-            match export_on_quit(session, auto_export) {
-                Ok(()) => match session.stop_captures() {
-                    Ok(()) => return Ok(()),
-                    Err(error) => controls::report_error(window, error),
-                },
-                Err(error) => match controls::retry_winchester_export(window, error) {
-                    ExportRecovery::RetryLater => {}
-                    ExportRecovery::Save(panel) => *picker = Some(panel),
-                    ExportRecovery::Disable => *auto_export = None,
-                },
+        if wants_quit {
+            let flush = session
+                .machine
+                .as_mut()
+                .map_or(Ok(()), Kaypro10::flush_disk_images);
+            if let Err(error) = flush {
+                controls::report_error(window, error);
+            } else {
+                match export_on_quit(session, auto_export) {
+                    Ok(()) => match session.stop_captures() {
+                        Ok(()) => return Ok(()),
+                        Err(error) => controls::report_error(window, error),
+                    },
+                    Err(error) => match controls::retry_winchester_export(window, error) {
+                        ExportRecovery::RetryLater => {}
+                        ExportRecovery::Save(panel) => *picker = Some(panel),
+                        ExportRecovery::Disable => *auto_export = None,
+                    },
+                }
             }
         }
         if device_lost {
@@ -276,12 +274,9 @@ fn run_frames(
 }
 
 /// A failed export stays pending until a retry or a successful Save As.
-fn export_on_quit(session: &mut Session<'_>, destination: &mut Option<&Path>) -> io::Result<()> {
+fn export_on_quit(session: &Session<'_>, destination: &mut Option<&Path>) -> io::Result<()> {
     if let Some(path) = *destination {
         export_winchester(path, session.winchester())?;
-        if let Some(machine) = &mut session.machine {
-            machine.mark_hard_disk_saved();
-        }
         *destination = None;
     }
     Ok(())
@@ -516,11 +511,11 @@ mod tests {
     }
 
     #[test]
-    fn paused_display_still_exports_unsaved_winchester_on_quit() {
+    fn winchester_writes_through_before_the_optional_quit_export() {
         use kaypro_10_emulator::rom::{ROM_SIZE, RomImages};
         use kaypro_10_emulator::winchester::{IMAGE_BYTES, WinchesterDisk};
 
-        // Boot a small writer so the recovery path must export a dirty image.
+        // Boot a small writer and verify the mounted image before requesting quit.
         let program = [
             0x3e, 0xfd, 0xd3, 0x14, // Release Winchester reset and keep the ROM mapped.
             0xdb, 0x87, 0xe6, 0x80, 0x20, 0xfa, // Wait for diagnostics.
@@ -531,10 +526,12 @@ mod tests {
         ];
         let mut monitor = [0; ROM_SIZE];
         monitor[..program.len()].copy_from_slice(&program);
-        let mut machine = Kaypro10::new(RomImages::new(monitor, [0; ROM_SIZE]));
-        machine.insert_hard_disk(WinchesterDisk::from_bytes(vec![0; IMAGE_BYTES]).unwrap());
-
         let directory = tempfile::tempdir().unwrap();
+        let image = directory.path().join("mounted.hd");
+        std::fs::write(&image, vec![0; IMAGE_BYTES]).unwrap();
+        let mut machine = Kaypro10::new(RomImages::new(monitor, [0; ROM_SIZE]));
+        machine.insert_hard_disk(WinchesterDisk::mount(&image).unwrap());
+
         let output_dir = directory.path().join("export");
         let path = output_dir.join("recovered.hd");
         let options = Options::parse(["--gui".into()].into_iter()).unwrap();
@@ -543,7 +540,8 @@ mod tests {
         let mut session = Session::new(&options, preferences, &mut notices).unwrap();
         session.machine = Some(machine);
         session.advance(8_050_000).unwrap();
-        assert!(session.winchester().unwrap().has_changes());
+        assert!(!session.winchester().unwrap().has_changes());
+        assert_eq!(&std::fs::read(&image).unwrap()[..512], &[0x5a; 512]);
         let clock = session.machine.as_ref().unwrap().elapsed_edges();
         let mut state = WindowState {
             session,
@@ -551,9 +549,8 @@ mod tests {
             auto_export: Some(&path),
             chrome: Chrome::default(),
         };
-        assert!(export_on_quit(&mut state.session, &mut state.auto_export).is_err());
+        assert!(export_on_quit(&state.session, &mut state.auto_export).is_err());
         assert_eq!(state.auto_export, Some(path.as_path()));
-        assert!(state.session.winchester().unwrap().has_changes());
         assert!(!path.exists());
         std::fs::create_dir(output_dir).unwrap();
 

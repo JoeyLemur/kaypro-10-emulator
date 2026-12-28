@@ -1,9 +1,12 @@
 //! Sector media and persistent error metadata for the stock Winchester.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::Path;
+
+use crate::mounted_image::{MountedImage, image_error};
 
 use super::ecc::ECC_BYTES;
 
@@ -68,19 +71,59 @@ impl SectorAddress {
 }
 
 /// A Winchester image in cylinder, head, then sector-ID order.
-///
-/// Guest writes modify the mounted copy. Save with `write_image` to retain
-/// the bad-block marks and diagnostic ECC bytes alongside the payloads.
 pub struct WinchesterDisk {
     bytes: Box<[u8]>,
     tracks: Vec<TrackMetadata>,
-    changed: bool,
+    changed: BTreeSet<usize>,
+    backing: Option<MountedImage>,
+    layout: ImageLayout,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImageLayout {
+    Raw,
+    Saved,
+    Mixed,
+}
+
+impl ImageLayout {
+    fn header(self) -> &'static [u8] {
+        match self {
+            Self::Raw => &[],
+            Self::Saved => IMAGE_HEADER,
+            Self::Mixed => MIXED_HEADER,
+        }
+    }
+
+    fn record_size(self) -> usize {
+        match self {
+            Self::Raw => 0,
+            Self::Saved => SECTORS as usize * METADATA_BYTES,
+            Self::Mixed => MIXED_TRACK_BYTES,
+        }
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct TrackMetadata {
     size: SectorSize,
     sectors: [SectorMetadata; MAX_TRACK_SECTORS],
+}
+
+impl TrackMetadata {
+    fn encode(&self, layout: ImageLayout, table: &mut Vec<u8>) {
+        let count = match layout {
+            ImageLayout::Raw => return,
+            ImageLayout::Saved => SECTORS as usize,
+            ImageLayout::Mixed => {
+                table.push(u8::from(self.size == SectorSize::Narrow));
+                MAX_TRACK_SECTORS
+            }
+        };
+        for entry in &self.sectors[..count] {
+            entry.encode(table);
+        }
+    }
 }
 
 /// The ID's bad-block mark and optional host-written data check bytes.
@@ -119,7 +162,25 @@ impl WinchesterDisk {
         let path = path.as_ref();
         File::open(path)
             .and_then(Self::read_image)
-            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+            .map_err(|error| image_error(path, error))
+    }
+
+    /// Mount a writable image, retaining its payload and sector metadata.
+    pub fn mount(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = path.as_ref();
+        let mount = || -> io::Result<Self> {
+            let backing = MountedImage::open(path)?;
+            let mut disk = Self::read_image(&backing.file)?;
+            disk.backing = Some(backing);
+            Ok(disk)
+        };
+        mount().map_err(|error| image_error(path, error))
+    }
+
+    /// Return the resolved path of a file-backed disk.
+    #[must_use]
+    pub fn image_path(&self) -> Option<&Path> {
+        self.backing.as_ref().map(MountedImage::path)
     }
 
     /// Read the legacy fixed-size raw layout or the versioned saved layout.
@@ -131,9 +192,9 @@ impl WinchesterDisk {
         if bytes.len() == IMAGE_BYTES {
             return Self::from_bytes(bytes);
         }
-        let mixed = match bytes.len() {
-            SAVED_IMAGE_BYTES if bytes.starts_with(IMAGE_HEADER) => false,
-            MIXED_IMAGE_BYTES if bytes.starts_with(MIXED_HEADER) => true,
+        let layout = match bytes.len() {
+            SAVED_IMAGE_BYTES if bytes.starts_with(IMAGE_HEADER) => ImageLayout::Saved,
+            MIXED_IMAGE_BYTES if bytes.starts_with(MIXED_HEADER) => ImageLayout::Mixed,
             _ => {
                 return Err(invalid_image(format!(
                     "expected a {IMAGE_BYTES}-byte raw Winchester image or a complete Kaypro saved image"
@@ -141,14 +202,12 @@ impl WinchesterDisk {
             }
         };
         let mut tracks = vec![TrackMetadata::default(); TRACKS];
-        let record_bytes = if mixed {
-            MIXED_TRACK_BYTES
-        } else {
-            SECTORS as usize * METADATA_BYTES
-        };
         let table = &bytes[IMAGE_HEADER.len() + IMAGE_BYTES..];
-        for (track, record) in tracks.iter_mut().zip(table.chunks_exact(record_bytes)) {
-            let sectors = if mixed {
+        for (track, record) in tracks
+            .iter_mut()
+            .zip(table.chunks_exact(layout.record_size()))
+        {
+            let sectors = if layout == ImageLayout::Mixed {
                 track.size = match record[0] {
                     0 => SectorSize::Wide,
                     1 => SectorSize::Narrow,
@@ -171,7 +230,9 @@ impl WinchesterDisk {
         Ok(Self {
             bytes: bytes.into_boxed_slice(),
             tracks,
-            changed: false,
+            changed: BTreeSet::new(),
+            backing: None,
+            layout,
         })
     }
 
@@ -186,39 +247,94 @@ impl WinchesterDisk {
         Ok(Self {
             bytes: bytes.into_boxed_slice(),
             tracks: vec![TrackMetadata::default(); TRACKS],
-            changed: false,
+            changed: BTreeSet::new(),
+            backing: None,
+            layout: ImageLayout::Raw,
         })
     }
 
     /// Export the mounted image, retaining sector metadata in the same file.
     /// Disks with default metadata use the legacy raw layout.
-    pub fn write_image(&self, mut output: impl Write) -> io::Result<()> {
+    pub fn write_image(&self, output: impl Write) -> io::Result<()> {
+        self.write_layout(output, Self::required_layout(self.tracks.iter()))
+    }
+
+    fn required_layout<'a>(tracks: impl Iterator<Item = &'a TrackMetadata>) -> ImageLayout {
         let default_track = TrackMetadata::default();
-        if self.tracks.iter().all(|track| *track == default_track) {
-            return output.write_all(&self.bytes);
+        let mut layout = ImageLayout::Raw;
+        for track in tracks {
+            if track.size == SectorSize::Narrow {
+                return ImageLayout::Mixed;
+            }
+            if *track != default_track {
+                layout = ImageLayout::Saved;
+            }
         }
-        let mixed = self
-            .tracks
-            .iter()
-            .any(|track| track.size == SectorSize::Narrow);
-        output.write_all(if mixed { MIXED_HEADER } else { IMAGE_HEADER })?;
+        layout
+    }
+
+    fn write_layout(&self, mut output: impl Write, layout: ImageLayout) -> io::Result<()> {
+        output.write_all(layout.header())?;
         output.write_all(&self.bytes)?;
-        let record_count = if mixed {
-            MAX_TRACK_SECTORS
-        } else {
-            SECTORS as usize
-        };
-        let mut table =
-            Vec::with_capacity(TRACKS * (record_count * METADATA_BYTES + usize::from(mixed)));
-        for track in &self.tracks {
-            if mixed {
-                table.push(u8::from(track.size == SectorSize::Narrow));
+        if layout != ImageLayout::Raw {
+            let mut table = Vec::with_capacity(TRACKS * layout.record_size());
+            for track in &self.tracks {
+                track.encode(layout, &mut table);
             }
-            for entry in &track.sectors[..record_count] {
-                entry.encode(&mut table);
-            }
+            output.write_all(&table)?;
         }
-        output.write_all(&table)
+        Ok(())
+    }
+
+    /// Use an already exported file for subsequent writes to this disk.
+    pub fn use_saved_image(&mut self, path: &Path) -> io::Result<()> {
+        self.backing = Some(MountedImage::open(path).map_err(|error| image_error(path, error))?);
+        self.layout = Self::required_layout(self.tracks.iter());
+        self.mark_saved();
+        Ok(())
+    }
+
+    pub(crate) fn flush_image(&mut self) -> io::Result<()> {
+        let Some(backing) = &self.backing else {
+            return Ok(());
+        };
+        if self.changed.is_empty() {
+            return Ok(());
+        }
+        let required = Self::required_layout(self.changed.iter().map(|&track| &self.tracks[track]));
+        // Keep an existing metadata layout if it can describe the new tracks.
+        let upgrade = matches!(
+            (self.layout, required),
+            (ImageLayout::Raw, ImageLayout::Saved | ImageLayout::Mixed)
+                | (ImageLayout::Saved, ImageLayout::Mixed)
+        );
+        if upgrade {
+            let file = backing
+                .rewrite(|file| self.write_layout(file, required))
+                .map_err(|error| image_error(backing.path(), error))?;
+            self.backing.as_mut().unwrap().file = file;
+            self.layout = required;
+        } else {
+            let backing = self.backing.as_mut().unwrap();
+            let mut write = || -> io::Result<()> {
+                let header = self.layout.header().len();
+                let record_size = self.layout.record_size();
+                let mut record = Vec::with_capacity(record_size);
+                for &track in &self.changed {
+                    let start = track * TRACK_BYTES;
+                    backing.write_at(header + start, &self.bytes[start..start + TRACK_BYTES])?;
+                    if record_size != 0 {
+                        record.clear();
+                        self.tracks[track].encode(self.layout, &mut record);
+                        backing.write_at(header + IMAGE_BYTES + track * record_size, &record)?;
+                    }
+                }
+                backing.file.sync_data()
+            };
+            write().map_err(|error| image_error(backing.path(), error))?;
+        }
+        self.mark_saved();
+        Ok(())
     }
 
     /// Borrow the payload area, including guest writes. A narrow track uses
@@ -255,7 +371,9 @@ impl WinchesterDisk {
     ) {
         let payload = &mut self.bytes[address.range()];
         let metadata = &mut self.tracks[address.track].sectors[address.id];
-        self.changed |= payload != buffer || metadata.ecc != ecc;
+        if payload != buffer || metadata.ecc != ecc {
+            self.changed.insert(address.track);
+        }
         payload.copy_from_slice(buffer);
         metadata.ecc = ecc;
     }
@@ -289,7 +407,9 @@ impl WinchesterDisk {
             metadata.sectors[id].bad_block = flag == 0x80;
         }
         let payload = &mut self.bytes[track * TRACK_BYTES..(track + 1) * TRACK_BYTES];
-        self.changed |= self.tracks[track] != metadata || payload.iter().any(|&byte| byte != 0);
+        if self.tracks[track] != metadata || payload.iter().any(|&byte| byte != 0) {
+            self.changed.insert(track);
+        }
         payload.fill(0);
         self.tracks[track] = metadata;
         true
@@ -298,12 +418,12 @@ impl WinchesterDisk {
     /// Return whether a guest write changed the disk since loading or saving.
     #[must_use]
     pub fn has_changes(&self) -> bool {
-        self.changed
+        !self.changed.is_empty()
     }
 
     /// Mark the current payload and sector metadata as saved.
     pub(super) fn mark_saved(&mut self) {
-        self.changed = false;
+        self.changed.clear();
     }
 }
 
@@ -314,6 +434,40 @@ fn invalid_image(message: impl Into<String>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mounted_image_keeps_sector_data_and_metadata_across_layout_upgrades() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("winchester.hd");
+        std::fs::write(&path, vec![0x5a; IMAGE_BYTES]).unwrap();
+        let mut disk = WinchesterDisk::mount(&path).unwrap();
+        let wide = disk.address(1, 16, SectorSize::Wide).unwrap();
+        let check_bytes = [1, 2, 3, 4];
+        disk.write_sector(wide, &[0xab; SECTOR_BYTES], Some(check_bytes));
+        disk.flush_image().unwrap();
+        let saved = WinchesterDisk::load(&path).unwrap();
+        assert_eq!(saved.explicit_ecc(wide), Some(check_bytes));
+        assert_eq!(saved.sector(wide), &[0xab; SECTOR_BYTES]);
+
+        let mut descriptors = [0; 256];
+        for (id, pair) in (0..32).zip(descriptors.as_chunks_mut::<2>().0) {
+            *pair = [if id == 0 { 0x80 } else { 0 }, id];
+        }
+        assert!(disk.format_track(2, SectorSize::Narrow, &descriptors));
+        disk.flush_image().unwrap();
+        let narrow = disk.address(2, 31, SectorSize::Narrow).unwrap();
+        disk.write_sector(narrow, &[0xee; 256], None);
+        disk.write_sector(wide, &[0xbc; SECTOR_BYTES], None);
+        disk.flush_image().unwrap();
+
+        let saved = WinchesterDisk::load(&path).unwrap();
+        assert_eq!(saved.sector(narrow), &[0xee; 256]);
+        assert_eq!(saved.sector(wide), &[0xbc; SECTOR_BYTES]);
+        assert_eq!(saved.explicit_ecc(wide), None);
+        assert!(saved.bad_block(saved.address(2, 0, SectorSize::Narrow).unwrap()));
+        assert!(WinchesterDisk::mount(&path).is_err());
+        assert!(!disk.has_changes());
+    }
 
     #[test]
     fn saved_image_rejects_truncated_or_invalid_metadata() {

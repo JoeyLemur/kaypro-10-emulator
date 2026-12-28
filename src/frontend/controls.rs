@@ -44,6 +44,7 @@ pub(super) struct Session<'a> {
     character: Option<(PathBuf, [u8; ROM_SIZE])>,
     floppy_path: Option<PathBuf>,
     rom_pending: bool,
+    disk_write_failed: bool,
 }
 
 /// A read-only view of media and peripheral state for the window chrome.
@@ -113,7 +114,7 @@ impl<'a> Session<'a> {
         let disk = load_selected(
             options.hard_disk.as_deref(),
             saved.winchester.as_deref(),
-            |path| WinchesterDisk::load(path),
+            |path| WinchesterDisk::mount(path),
             notices,
         )?;
         let (winchester_path, pending_disk) = disk.unzip();
@@ -130,14 +131,22 @@ impl<'a> Session<'a> {
             character,
             floppy_path: options.floppy.clone(),
             rom_pending: false,
+            disk_write_failed: false,
         };
-        session.reset();
+        session.reset()?;
         Ok(session)
     }
 
     /// Advance the board and service the host printer and modem endpoints.
     pub(super) fn advance(&mut self, edges: u128) -> io::Result<()> {
         if let Some(machine) = &mut self.machine {
+            if self.disk_write_failed {
+                // Keep pending data available for retry or Save As.
+                if machine.flush_disk_images().is_err() {
+                    return Ok(());
+                }
+                self.disk_write_failed = false;
+            }
             for _ in 0..edges {
                 if let Some(transfer) = self.input.tick(machine) {
                     self.activity.observe(transfer);
@@ -153,7 +162,10 @@ impl<'a> Session<'a> {
             );
             let edge = machine.elapsed_edges();
             self.modem.pump(machine.serial_mut(), edge, Instant::now());
-            return parallel.and(serial);
+            return machine.flush_disk_images().map_err(|error| {
+                self.disk_write_failed = true;
+                io::Error::new(error.kind(), format!("Could not write disk image {}. Emulation is paused while the emulator retries. Save As switches the drive to a new image.", error))
+            }).and(parallel).and(serial);
         }
         Ok(())
     }
@@ -202,25 +214,28 @@ impl<'a> Session<'a> {
     fn save_winchester_as(&mut self, path: PathBuf) -> io::Result<()> {
         let path = std::path::absolute(path)?;
         export_winchester(&path, self.winchester())?;
+        if let Some(machine) = &mut self.machine {
+            machine.use_saved_hard_disk(&path)?;
+            self.pending_disk = None;
+        } else if let Some(disk) = &mut self.pending_disk {
+            disk.use_saved_image(&path)?;
+        }
         self.preferences
             .update(|saved| saved.winchester = Some(path.clone()));
         self.winchester_path = Some(path);
-        if let Some(machine) = &mut self.machine {
-            machine.mark_hard_disk_saved();
-            self.pending_disk = None;
-        }
         Ok(())
     }
 
     /// Apply staged firmware or Winchester media with cleared guest memory.
-    fn reset(&mut self) {
+    fn reset(&mut self) -> io::Result<()> {
         let Some(((_, monitor), (_, character))) =
             self.monitor.as_ref().zip(self.character.as_ref())
         else {
-            return;
+            return Ok(());
         };
         let machine = match &mut self.machine {
             Some(machine) => {
+                machine.flush_hard_disk_image()?;
                 if self.rom_pending || self.pending_disk.is_some() {
                     machine
                         .replace_roms_and_reset(RomImages::from_parts(monitor.clone(), *character));
@@ -251,6 +266,7 @@ impl<'a> Session<'a> {
         }
         self.rom_pending = false;
         self.activity = DiskActivity::default();
+        Ok(())
     }
 
     /// Validate the selected ROM before staging it for the next reset.
@@ -278,16 +294,38 @@ impl<'a> Session<'a> {
     /// Validate the image before saving its path and staging it for reset.
     fn select_winchester(&mut self, path: PathBuf) -> io::Result<()> {
         let path = std::path::absolute(path)?;
-        let disk = WinchesterDisk::load(&path)?;
+        let resolved = path.canonicalize()?;
+        if self
+            .pending_disk
+            .as_ref()
+            .and_then(WinchesterDisk::image_path)
+            == Some(&resolved)
+        {
+            return Ok(());
+        }
+        let pending = if self
+            .machine
+            .as_ref()
+            .and_then(|machine| machine.winchester().disk())
+            .and_then(WinchesterDisk::image_path)
+            == Some(&resolved)
+        {
+            None
+        } else {
+            Some(WinchesterDisk::mount(&path)?)
+        };
         self.preferences
             .update(|saved| saved.winchester = Some(path.clone()));
         self.winchester_path = Some(path);
-        self.pending_disk = Some(disk);
+        self.pending_disk = pending;
         Ok(())
     }
 
     /// Manually inserting or ejecting media takes over from scheduled insertion.
-    fn set_floppy(&mut self, media: Option<(PathBuf, FloppyDisk)>) {
+    fn set_floppy(&mut self, media: Option<(PathBuf, FloppyDisk)>) -> io::Result<()> {
+        if let Some(machine) = &mut self.machine {
+            machine.flush_floppy_image()?;
+        }
         self.input.floppy = None;
         self.activity.floppy = None;
         self.floppy_path = None;
@@ -302,6 +340,7 @@ impl<'a> Session<'a> {
         } else if let Some(machine) = &mut self.machine {
             machine.eject_floppy();
         }
+        Ok(())
     }
 
     /// Access the mounted floppy or the image waiting for timed insertion.
@@ -331,23 +370,27 @@ impl<'a> Session<'a> {
                 "Choose a floppy image filename",
             )
         })?;
-        if extension.eq_ignore_ascii_case("imd") {
+        let raw = if extension.eq_ignore_ascii_case("imd") {
             write_new_image(&path, |file| disk.write_imd(file))?;
+            false
         } else if ["img", "raw", "dsk"]
             .iter()
             .any(|ext| extension.eq_ignore_ascii_case(ext))
         {
             write_new_image(&path, |file| disk.write_raw(file))?;
+            true
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Choose .imd for ImageDisk or .img, .raw, or .dsk for raw Kaypro media",
             ));
+        };
+        if let Some(disk) = &mut self.input.floppy {
+            disk.use_saved_image(&path, raw)?;
+        } else if let Some(machine) = &mut self.machine {
+            machine.use_saved_floppy(&path, raw)?;
         }
         self.floppy_path = Some(path);
-        if let Some(machine) = &mut self.machine {
-            machine.mark_floppy_saved();
-        }
         Ok(())
     }
 }
@@ -376,27 +419,11 @@ fn load_selected<T>(
 enum FileChoice {
     Monitor,
     Character,
-    Floppy {
-        create: bool,
-    },
-    Winchester {
-        create: bool,
-    },
+    Floppy { create: bool },
+    Winchester { create: bool },
     Capture(PrinterPort, CaptureMode),
-    SaveWinchester {
-        quit: bool,
-    },
-    SaveFloppy {
-        default_name: &'static str,
-        after: AfterFloppySave,
-    },
-}
-
-/// The action to perform once the floppy copy has been written successfully.
-enum AfterFloppySave {
-    KeepMounted,
-    Replace(Option<(PathBuf, FloppyDisk)>),
-    Quit { save_winchester: bool },
+    SaveWinchester { quit: bool },
+    SaveFloppy { default_name: &'static str },
 }
 
 type FileResult = Result<Vec<PathBuf>, DialogError>;
@@ -411,7 +438,6 @@ pub(super) struct Picker {
 pub(super) enum PickerStatus {
     Active(Picker),
     Finished,
-    Quit,
     QuitAfterWinchesterSave,
 }
 
@@ -458,23 +484,13 @@ impl Picker {
     }
 
     /// Suggest a format that can store the current floppy without losing marks.
-    fn save_floppy(
-        session: &Session<'_>,
-        window: &Window,
-        after: AfterFloppySave,
-    ) -> io::Result<Self> {
+    fn save_floppy(session: &Session<'_>, window: &Window) -> io::Result<Self> {
         let default_name = if session.floppy().is_some_and(FloppyDisk::can_write_raw) {
             "kaypro-floppy.img"
         } else {
             "kaypro-floppy.imd"
         };
-        Self::open(
-            window,
-            FileChoice::SaveFloppy {
-                default_name,
-                after,
-            },
-        )
+        Self::open(window, FileChoice::SaveFloppy { default_name })
     }
 
     /// Apply the selection and follow up only after a successful save.
@@ -514,10 +530,20 @@ impl Picker {
                 if create {
                     BlankImage::Floppy.create(&path)?;
                 }
-                let disk = FloppyDisk::load(&path)?;
-                if let Some(panel) = replace_floppy(session, window, Some((path, disk)))? {
-                    return Ok(PickerStatus::Active(panel));
+                let path = std::path::absolute(path)?;
+                let resolved = path.canonicalize()?;
+                if session.floppy_path.as_ref().is_some_and(|mounted| {
+                    mounted
+                        .canonicalize()
+                        .is_ok_and(|mounted| mounted == resolved)
+                }) {
+                    if let Some(disk) = session.input.floppy.take() {
+                        session.set_floppy(Some((path, disk)))?;
+                    }
+                    return Ok(PickerStatus::Finished);
                 }
+                let disk = FloppyDisk::mount(&path)?;
+                session.set_floppy(Some((path, disk)))?;
             }
             FileChoice::Winchester { create } => {
                 if create {
@@ -541,22 +567,7 @@ impl Picker {
                     return Ok(PickerStatus::QuitAfterWinchesterSave);
                 }
             }
-            FileChoice::SaveFloppy { after, .. } => {
-                session.save_floppy_as(path)?;
-                match after {
-                    AfterFloppySave::KeepMounted => {}
-                    AfterFloppySave::Replace(replacement) => session.set_floppy(replacement),
-                    AfterFloppySave::Quit {
-                        save_winchester: false,
-                    } => return Ok(PickerStatus::Quit),
-                    AfterFloppySave::Quit {
-                        save_winchester: true,
-                    } => {
-                        let panel = Self::open(window, FileChoice::SaveWinchester { quit: true })?;
-                        return Ok(PickerStatus::Active(panel));
-                    }
-                }
-            }
+            FileChoice::SaveFloppy { .. } => session.save_floppy_as(path)?,
             choice @ (FileChoice::Monitor | FileChoice::Character) => {
                 session.select_rom(choice, path)?
             }
@@ -565,87 +576,10 @@ impl Picker {
     }
 }
 
-/// Eject or replace a floppy once the user resolves any unsaved guest writes.
-fn replace_floppy(
-    session: &mut Session<'_>,
-    window: &Window,
-    replacement: Option<(PathBuf, FloppyDisk)>,
-) -> io::Result<Option<Picker>> {
-    if session.floppy_changed() {
-        let (message, save, discard) = if replacement.is_some() {
-            (
-                "Save the floppy to a new image before replacing it?",
-                "Save As and Replace",
-                "Discard and Replace",
-            )
-        } else {
-            (
-                "Save the floppy to a new image before ejecting it?",
-                "Save As and Eject",
-                "Discard and Eject",
-            )
-        };
-        let buttons = [
-            CANCEL,
-            ButtonData {
-                text: discard,
-                ..DISCARD_AND_QUIT
-            },
-            ButtonData {
-                text: save,
-                ..SAVE_AND_QUIT
-            },
-        ];
-        match prompt(window, "Floppy has unsaved changes", message, &buttons)? {
-            Some(id) if id == SAVE_AND_QUIT.button_id => {
-                return Picker::save_floppy(session, window, AfterFloppySave::Replace(replacement))
-                    .map(Some);
-            }
-            Some(id) if id == DISCARD_AND_QUIT.button_id => {}
-            _ => return Ok(None),
-        }
-    }
-    session.set_floppy(replacement);
-    Ok(None)
-}
-
-/// Only a reset that replaces a modified Winchester needs confirmation.
-fn can_reset(session: &Session<'_>, window: &Window) -> io::Result<bool> {
-    if session.pending_disk.is_none() || !session.winchester_changed() {
-        return Ok(true);
-    }
-    confirm_discard(
-        window,
-        "Winchester has unsaved changes",
-        "Resetting with the selected image discards the writes made to the mounted Winchester.",
-    )
-}
-
-fn confirm_discard(window: &Window, title: &str, message: &str) -> io::Result<bool> {
-    let buttons = [
-        CANCEL,
-        ButtonData {
-            text: "Discard changes",
-            ..DISCARD_AND_QUIT
-        },
-    ];
-    Ok(prompt(window, title, message, &buttons)? == Some(DISCARD_AND_QUIT.button_id))
-}
-
 const CANCEL: ButtonData<'static> = ButtonData {
     flags: MessageBoxButtonFlag::ESCAPEKEY_DEFAULT.union(MessageBoxButtonFlag::RETURNKEY_DEFAULT),
     button_id: 0,
     text: "Cancel",
-};
-const DISCARD_AND_QUIT: ButtonData<'static> = ButtonData {
-    flags: MessageBoxButtonFlag::NOTHING,
-    button_id: 1,
-    text: "Discard and Quit",
-};
-const SAVE_AND_QUIT: ButtonData<'static> = ButtonData {
-    flags: MessageBoxButtonFlag::NOTHING,
-    button_id: 2,
-    text: "Save As and Quit",
 };
 
 fn prompt(
@@ -703,8 +637,9 @@ fn capture_picker(window: &Window, port: PrinterPort) -> io::Result<Option<Picke
 /// Confirm truncating the selected file independently of the native picker.
 fn confirm_capture_overwrite(window: &Window, path: &Path) -> io::Result<bool> {
     const OVERWRITE: ButtonData<'static> = ButtonData {
+        flags: MessageBoxButtonFlag::NOTHING,
+        button_id: 1,
         text: "Overwrite",
-        ..DISCARD_AND_QUIT
     };
     Ok(prompt(
         window,
@@ -762,12 +697,6 @@ fn configure_modem(session: &mut Session<'_>, window: &Window) -> io::Result<()>
     Ok(())
 }
 
-pub(super) enum QuitAction {
-    Stay,
-    Save(Picker),
-    Close,
-}
-
 pub(super) enum ExportRecovery {
     RetryLater,
     Save(Picker),
@@ -781,8 +710,14 @@ pub(super) fn retry_winchester_export(window: &Window, error: io::Error) -> Expo
         ..CANCEL
     };
     const DISABLE: ButtonData<'static> = ButtonData {
+        flags: MessageBoxButtonFlag::NOTHING,
+        button_id: 1,
         text: "Disable automatic export",
-        ..DISCARD_AND_QUIT
+    };
+    const SAVE_AND_QUIT: ButtonData<'static> = ButtonData {
+        flags: MessageBoxButtonFlag::NOTHING,
+        button_id: 2,
+        text: "Save As and Quit",
     };
     let message = format!(
         "{error}\n\nChoose a new filename, retry on the next quit, or return to the session without automatic export."
@@ -804,51 +739,6 @@ pub(super) fn retry_winchester_export(window: &Window, error: io::Error) -> Expo
     result.unwrap_or_else(|dialog_error| {
         report_error(window, io::Error::other(format!("{error}\n{dialog_error}")));
         ExportRecovery::RetryLater
-    })
-}
-
-/// Resolve unsaved media before closing. A requested automatic Winchester
-/// export runs after the user accepts quitting or completes the save panels.
-pub(super) fn request_quit(
-    session: &Session<'_>,
-    window: &Window,
-    auto_export: bool,
-) -> io::Result<QuitAction> {
-    let floppy_changed = session.floppy_changed();
-    let winchester_changed = session.winchester_changed() && !auto_export;
-    let message = match (floppy_changed, winchester_changed) {
-        (true, true) => {
-            "The floppy and Winchester have unsaved changes. Save both to new images before quitting?"
-        }
-        (true, false) => "The floppy has unsaved changes. Save it to a new image before quitting?",
-        (false, true) => {
-            "The Winchester has unsaved changes. Save it to a new image before quitting?"
-        }
-        (false, false) => return Ok(QuitAction::Close),
-    };
-    let choice = prompt(
-        window,
-        "Unsaved disk changes",
-        message,
-        &[CANCEL, DISCARD_AND_QUIT, SAVE_AND_QUIT],
-    )?;
-    Ok(match choice {
-        Some(id) if id == SAVE_AND_QUIT.button_id => {
-            let panel = if floppy_changed {
-                Picker::save_floppy(
-                    session,
-                    window,
-                    AfterFloppySave::Quit {
-                        save_winchester: winchester_changed,
-                    },
-                )?
-            } else {
-                Picker::open(window, FileChoice::SaveWinchester { quit: true })?
-            };
-            QuitAction::Save(panel)
-        }
-        Some(id) if id == DISCARD_AND_QUIT.button_id => QuitAction::Close,
-        _ => QuitAction::Stay,
     })
 }
 
@@ -890,9 +780,7 @@ impl Action {
             Self::MountFloppy => {
                 Picker::open(window, FileChoice::Floppy { create: false }).map(Some)
             }
-            Self::SaveFloppy => {
-                Picker::save_floppy(session, window, AfterFloppySave::KeepMounted).map(Some)
-            }
+            Self::SaveFloppy => Picker::save_floppy(session, window).map(Some),
             Self::NewFloppy => Picker::open(window, FileChoice::Floppy { create: true }).map(Some),
             Self::Winchester => {
                 Picker::open(window, FileChoice::Winchester { create: false }).map(Some)
@@ -908,13 +796,8 @@ impl Action {
             }
             Self::Capture(port) => capture_picker(window, port),
             Self::Modem => configure_modem(session, window).map(|()| None),
-            Self::Reset => can_reset(session, window).map(|confirmed| {
-                if confirmed {
-                    session.reset();
-                }
-                None
-            }),
-            Self::Eject => replace_floppy(session, window, None),
+            Self::Reset => session.reset().map(|()| None),
+            Self::Eject => session.set_floppy(None).map(|()| None),
         };
         report_settings_notices(window, &session.preferences.take_warnings());
         match result {
@@ -1027,7 +910,7 @@ mod tests {
             .unwrap();
         session.select_winchester(disk).unwrap();
         session.select_modem_mode(ModemMode::Telnet);
-        session.reset();
+        session.reset().unwrap();
         assert!(session.modem.mode() == ModemMode::Telnet);
         assert!(session.machine.is_some());
         assert_eq!(
@@ -1215,7 +1098,7 @@ mod tests {
         session.select_winchester(replacement.clone()).unwrap();
         assert!(session.select_winchester(boot.clone()).is_err());
         assert_eq!(session.winchester().unwrap().as_bytes()[0], 0x11);
-        session.reset();
+        session.reset().unwrap();
         assert_eq!(session.winchester().unwrap().as_bytes()[0], 0x22);
         assert!(session.pending_disk.is_none());
 
@@ -1254,15 +1137,17 @@ mod tests {
         session.input.floppy = Some(FloppyDisk::from_bytes(vec![0x11; IMAGE_BYTES]).unwrap());
         session.input.floppy_edge = 500;
 
-        session.set_floppy(Some((
-            PathBuf::from("replacement.img"),
-            FloppyDisk::from_bytes(vec![0x22; IMAGE_BYTES]).unwrap(),
-        )));
+        session
+            .set_floppy(Some((
+                PathBuf::from("replacement.img"),
+                FloppyDisk::from_bytes(vec![0x22; IMAGE_BYTES]).unwrap(),
+            )))
+            .unwrap();
         assert_eq!(session.input.floppy_edge, 0);
         assert_eq!(session.input.floppy.as_ref().unwrap().as_bytes()[0], 0x22);
         assert!(Action::Eject.enabled(&session));
 
-        session.set_floppy(None);
+        session.set_floppy(None).unwrap();
         assert!(session.input.floppy.is_none());
         assert!(!Action::Eject.enabled(&session));
     }

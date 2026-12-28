@@ -21,6 +21,24 @@ fn reads_advanced_compression_and_rejects_a_truncated_stream() {
 }
 
 #[test]
+fn mounted_teledisk_is_write_protected_and_a_saved_copy_is_writable() {
+    let directory = tempfile::tempdir().unwrap();
+    let archive = directory.path().join("archive.td0");
+    let copy = directory.path().join("copy.imd");
+    std::fs::write(&archive, ADVANCED_IMAGE).unwrap();
+    let mut disk = FloppyDisk::mount(&archive).unwrap();
+    assert!(disk.write_protected());
+    disk.write_imd(std::fs::File::create(&copy).unwrap())
+        .unwrap();
+    disk.use_saved_image(&copy, false).unwrap();
+    assert!(!disk.write_protected());
+    disk.write_sector(0, 0, 0, &[0x42; 128], false);
+    disk.flush_image().unwrap();
+    assert_eq!(FloppyDisk::load(copy).unwrap().as_bytes(), &[0x42; 128]);
+    assert_eq!(std::fs::read(archive).unwrap(), ADVANCED_IMAGE);
+}
+
+#[test]
 fn preserves_address_order_and_sector_status() {
     let header = [b'T', b'D', 0, 0, 21, 0, 0, COMMENT, 0, 2];
     let mut image = header.to_vec();

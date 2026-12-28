@@ -177,6 +177,10 @@ impl Wd1793 {
         self.disk.as_ref()
     }
 
+    pub(crate) fn disk_mut(&mut self) -> Option<&mut FloppyDisk> {
+        self.disk.as_mut()
+    }
+
     /// Acknowledge a host save without interrupting a floppy command.
     pub(crate) fn mark_disk_saved(&mut self) {
         if let Some(disk) = &mut self.disk {
@@ -673,7 +677,7 @@ impl Wd1793 {
             }
         } else if self.protected() {
             self.fail(WRITE_PROTECT);
-        } else if self.encoding() != Encoding::Mfm || !disk.can_format(self.cylinder) {
+        } else if self.encoding() != Encoding::Mfm || !disk.can_format(self.cylinder, self.head()) {
             self.fail(DELETED_OR_WRITE_FAULT);
         } else if self.drq {
             self.fail(LOST_DATA);

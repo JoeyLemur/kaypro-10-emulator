@@ -86,12 +86,14 @@ magnetic encoding, and DMA transfers remain outside this model.
 `--hard-disk FILE` mounts a raw image or a Kaypro saved image. The raw
 layout uses 306 cylinders, four heads, and 17 sectors of 512 bytes each.
 Payloads are in cylinder, head, then ascending sector-ID order, all
-starting at zero. The CLI opens the source read-only. Sector writes and
-format changes affect the mounted copy.
+starting at zero. The GUI and CLI write completed sector writes and format
+changes to the mounted file during emulation. The emulator upgrades a raw
+image to a metadata-bearing layout at the same path when a command adds
+bad-block marks, explicit ECC, or 256-byte tracks.
 [Kaypro 10 drive geometry and system cylinders](https://bitsavers.trailing-edge.com/pdf/kaypro/Kaypro_10_Users_Guide_1983.pdf#page=51) · [ST-212 sector geometry](https://community.element14.com/members-area/personalblogs/b/blog/posts/kaypro-10-with-mfm-hard-drive-reader-emulator?pifragment-7298=2)
 
 Use `--save-hard-disk NEWFILE` or the GUI's Winchester **Save as…** to
-export the mounted copy. Both use the same writer, which syncs the
+export a copy of the mounted disk. Both use the same writer, which syncs the
 complete image before publishing it to a new filename. A disk with only
 512-byte tracks and default metadata exports as the original
 10,653,696-byte raw image. With bad ID marks or explicit ECC bytes, the

@@ -5,7 +5,9 @@ mod lzhuf;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 
-use super::disk::{Encoding, FloppyDisk, Sector, SectorData, SectorId, Track, invalid_image};
+use super::disk::{
+    Encoding, FloppyDisk, ImageFormat, Sector, SectorData, SectorId, Track, invalid_image,
+};
 
 const END_OF_TRACKS: u8 = 0xff;
 const COMMENT: u8 = 0x80;
@@ -159,7 +161,11 @@ fn read_tracks(
         })?;
         tracks.insert(position, track);
     }
-    Ok(FloppyDisk::from_tracks(bytes, tracks))
+    Ok(FloppyDisk::from_tracks(
+        bytes,
+        tracks,
+        ImageFormat::TeleDisk,
+    ))
 }
 
 fn read_comment(input: &mut impl Read) -> io::Result<()> {

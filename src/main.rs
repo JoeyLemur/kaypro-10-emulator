@@ -26,8 +26,8 @@ Create commands write blank raw images without loading ROMs.\n\
 Run a headless boot. --t-states defaults to 2500000.\n\
 Use --gui for the SDL3 window and media pickers. GUI ROM and Winchester selections are remembered. Build with Cargo's gui feature. Headless runs require both ROM paths.\n\
 An 8 KiB boot ROM selects the Universal board. A 4 KiB boot ROM selects the original board.\n\
-Floppy images may be TeleDisk (.td0), ImageDisk (.imd), or raw 400 KiB Kaypro media. --floppy-at sets the insertion T-state (default 0).\n\
-Hard disk images may be raw 10 MB Kaypro Winchester media or saved images with sector metadata. --save-hard-disk exports the mounted disk to a new file.\n\
+Floppy images may be write-protected TeleDisk (.td0), ImageDisk (.imd), or raw 400 KiB Kaypro media. --floppy-at sets the insertion T-state (default 0).\n\
+Hard disk images may be raw 10 MB Kaypro Winchester media or saved images with sector metadata. Writable images are updated during emulation. --save-hard-disk exports a copy to a new file.\n\
 Repeat --keyboard-byte to queue keyboard bytes in hexadecimal. --keyboard-at sets the T-state for subsequent bytes (default 0).\n\
 --expansion-clock HZ overrides the SIO2 channel B input clock. Use 0 to disconnect it.\n\
 Use --screen to print the final video text display after the full budget.\n\
@@ -78,6 +78,15 @@ impl BootInput<'_> {
             self.keyboard = rest;
         }
         machine.tick()
+    }
+
+    fn tick_headless(&mut self, machine: &mut Kaypro10) -> io::Result<Option<BusTransfer>> {
+        let transfer = self.tick(machine);
+        // Batch host writes across about 8 ms of guest time.
+        if machine.elapsed_edges().is_multiple_of(65_536) {
+            machine.flush_disk_images()?;
+        }
+        Ok(transfer)
     }
 }
 
@@ -221,7 +230,7 @@ impl Options {
     /// Load scheduled media and carry the host inputs into the session.
     fn boot_input(&self) -> io::Result<BootInput<'_>> {
         Ok(BootInput {
-            floppy: self.floppy.as_ref().map(FloppyDisk::load).transpose()?,
+            floppy: self.floppy.as_ref().map(FloppyDisk::mount).transpose()?,
             floppy_edge: self.floppy_edge,
             keyboard: &self.keyboard,
             expansion_clock_hz: self.expansion_clock_hz,
@@ -232,7 +241,7 @@ impl Options {
     fn load_hard_disk(&self) -> io::Result<Option<WinchesterDisk>> {
         self.hard_disk
             .as_ref()
-            .map(WinchesterDisk::load)
+            .map(WinchesterDisk::mount)
             .transpose()
     }
 }
@@ -308,11 +317,14 @@ fn run(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
     let mut output = BufWriter::new(io::stdout().lock());
     if options.mode == RunMode::Screen {
         for _ in 0..options.edge_budget {
-            input.tick(&mut machine);
+            input.tick_headless(&mut machine)?;
         }
+        machine.flush_disk_images()?;
         write_screen(&mut output, machine.video())?;
     } else {
-        trace_boot(&mut machine, options.edge_budget, &mut input, &mut output)?;
+        let trace = trace_boot(&mut machine, options.edge_budget, &mut input, &mut output);
+        let flush = machine.flush_disk_images();
+        trace.and(flush)?;
     }
     output.flush()?;
     if let Some(path) = options.save_hard_disk.as_deref() {
@@ -397,7 +409,7 @@ fn trace_boot(
 
     for _ in 0..edge_budget {
         let in_reset = machine.reset_active();
-        let transfer = input.tick(machine);
+        let transfer = input.tick_headless(machine)?;
         if in_reset && !machine.reset_active() {
             writeln!(
                 output,
